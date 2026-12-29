@@ -46,13 +46,20 @@ export interface Directory { path: string; entries: { name: string; is_dir: bool
 
 export type EditOperation = 'delete' | 'cut' | 'copy' | 'paste' | 'silence' | 'insert_silence' |
   'trim' | 'gain' | 'normalize' | 'fade_in' | 'fade_out' | 'invert' | 'mixdown_channels' |
-  'spectral_attenuate' | 'spectral_extract';
+  'spectral_attenuate' | 'spectral_extract' | 'equalize';
+export interface EqBand {
+  kind: 'peak' | 'low_shelf' | 'high_shelf' | 'highpass' | 'lowpass' | 'notch' | 'bandpass';
+  hz: number; q: number; gain_db: number;
+}
+export type EqPreview = { t0: number; t1: number; channel: number; bands: EqBand[] };
+export type Stroke = { points: [number, number][]; radius_s: number; radius_y: number; scale: 'linear' | 'log' };
 export interface LaneEdit {
   op: EditOperation; t0?: number; t1?: number; channel?: number;
   params?: {
     gain_db?: number | '-inf'; target_dbfs?: number; duration_s?: number; curve?: 'linear' | 'equal-power';
     lane_ids?: string[]; f_lo?: number; f_hi?: number; n_fft?: number; win_length?: number;
     window?: string; window_param?: number;
+    bands?: EqBand[]; brush?: Stroke;
   };
 }
 export type SaveSubtype = 'PCM_16' | 'PCM_24' | 'FLOAT';

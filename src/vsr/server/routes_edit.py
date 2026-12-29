@@ -11,10 +11,26 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 from vsr.api import compute_device
 from vsr.dsp.edit import attenuate_interval, edit_samples, insert_samples, masked_interval
+from vsr.dsp.equalizer import equalize
 from vsr.io.audio import SAVE_FORMATS, write_audio
+from vsr.server.routes_analysis import Bands, check_bands
 from vsr.server.session import Lane
 
 _SPECTRAL_FIELDS = ("f_lo", "f_hi", "n_fft", "win_length", "window", "window_param")
+
+
+class Brush(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    points: list[tuple[FiniteFloat, FiniteFloat]] = Field(min_length=1, max_length=65536)
+    radius_s: FiniteFloat = Field(gt=0)
+    radius_y: FiniteFloat = Field(gt=0)
+    scale: Literal["linear", "log"]
+
+    @model_validator(mode="after")
+    def check_points(self):
+        if any(f < 0 or (self.scale == "log" and f == 0) for _, f in self.points):
+            raise ValueError("Invalid brush frequency")
+        return self
 
 
 class EditParameters(BaseModel):
@@ -33,6 +49,8 @@ class EditParameters(BaseModel):
         Literal["hann", "hamming", "blackman", "blackmanharris", "kaiser", "gaussian"] | None
     ) = None
     window_param: FiniteFloat | None = None
+    bands: Bands | None = None
+    brush: Brush | None = None
 
 
 class EditRequest(BaseModel):
@@ -52,6 +70,7 @@ class EditRequest(BaseModel):
         "mixdown_channels",
         "spectral_attenuate",
         "spectral_extract",
+        "equalize",
     ]
     t0: FiniteFloat | None = None
     t1: FiniteFloat | None = None
@@ -61,6 +80,10 @@ class EditRequest(BaseModel):
     @model_validator(mode="after")
     def validate_edit(self):
         op, p = self.op, self.params
+        if (op == "equalize") != (p.bands is not None) or (op == "equalize" and p.lane_ids):
+            raise ValueError("EQ requires bands and one lane")
+        if p.brush is not None and (op != "spectral_attenuate" or p.gain_db != "-inf"):
+            raise ValueError("Brush requires spectral deletion")
         if op in {"paste", "insert_silence"}:
             if self.t0 is None:
                 raise ValueError("A playhead is required")
@@ -178,12 +201,22 @@ def register_edit(app, session, find_audio, heavy_compute, connections):
                     if frames == 0:
                         raise HTTPException(422, "Insert Silence duration is shorter than a sample")
                     result = insert_samples(lane.data, start, body.channel, device, frames=frames)
+                elif op == "equalize":
+                    check_bands(p.bands, lane.sr)
+                    result = lane.data.clone()
+                    result[channels, start:end] = torch.from_numpy(
+                        equalize(lane.data[channels, start:end].numpy(), lane.sr, p.bands)
+                    )
                 elif op in {"spectral_attenuate", "spectral_extract"}:
                     selected = lane.data[channels]
                     if p.n_fft is not None:
                         mask = {name: getattr(p, name) for name in _SPECTRAL_FIELDS}
                         mask |= {"t0": body.t0 - lane.offset, "t1": body.t1 - lane.offset}
                     if op == "spectral_attenuate":
+                        if p.brush is not None:
+                            mask["brush"] = p.brush.model_copy(
+                                update={"points": [(t - lane.offset, f) for t, f in p.brush.points]}
+                            )
                         gain = 0 if p.gain_db == "-inf" else 10 ** (p.gain_db / 20)
                         first, last, modified = attenuate_interval(
                             selected, start, end, lane.sr, device, gain, **mask

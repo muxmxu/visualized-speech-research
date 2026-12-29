@@ -33,6 +33,35 @@ def spectral_mask(k0, frames, bins, sr, hop, n_fft, t0, t1, f_lo, f_hi, device):
     return torch.as_tensor(weights, device=device)
 
 
+def brush_mask(k0, frames, bins, sr, hop, n_fft, brush, device):
+    """Paint continuous segments in the view's time / frequency coordinates."""
+    x = (np.arange(frames) + k0) * hop / sr / brush.radius_s
+    hz = np.arange(bins) * sr / n_fft
+    points = np.asarray(brush.points)
+    points[:, 0] /= brush.radius_s
+    if brush.scale == "log":
+        hz[0] = -np.inf
+        hz[1:] = np.log(hz[1:])
+        points[:, 1] = np.log(points[:, 1])
+    y = hz / brush.radius_y
+    points[:, 1] /= brush.radius_y
+    mask = np.zeros((bins, frames), dtype=np.float32)
+    previous = points[0]
+    for point in points:
+        lo, hi = np.minimum(previous, point) - 1, np.maximum(previous, point) + 1
+        i, j = np.searchsorted(x, (lo[0], hi[0]))
+        a, b = np.searchsorted(y, (lo[1], hi[1]))
+        dx, dy = point - previous
+        u, v = x[None, i:j] - previous[0], y[a:b, None] - previous[1]
+        length2 = dx * dx + dy * dy
+        t = np.minimum(1, np.maximum(0, (u * dx + v * dy) / length2)) if length2 else 0
+        d = np.hypot(u - dx * t, v - dy * t)
+        phase = np.minimum(1, np.maximum(0, (d - 0.72) / 0.28))
+        mask[a:b, i:j] = np.maximum(mask[a:b, i:j], (1 + np.cos(np.pi * phase)) / 2)
+        previous = point
+    return torch.as_tensor(mask, device=device)
+
+
 def _masked_synthesis(
     data,
     total,
@@ -50,6 +79,7 @@ def _masked_synthesis(
     f_hi,
     device,
     gain,
+    brush=None,
 ):
     hop = win_length // 4
     q = n_fft // 2
@@ -64,7 +94,12 @@ def _masked_synthesis(
     transform = torch.stft(
         x, n_fft, hop_length=hop, win_length=win_length, window=w, center=False, return_complex=True
     )
-    mask = spectral_mask(k0, k1 - k0, n_fft // 2 + 1, sr, hop, n_fft, t0, t1, f_lo, f_hi, device)
+    if brush is None:
+        mask = spectral_mask(
+            k0, k1 - k0, n_fft // 2 + 1, sr, hop, n_fft, t0, t1, f_lo, f_hi, device
+        )
+    else:
+        mask = brush_mask(k0, k1 - k0, n_fft // 2 + 1, sr, hop, n_fft, brush, device)
     if gain is not None:
         mask = 1 + (gain - 1) * mask
     reconstructed = torch.istft(

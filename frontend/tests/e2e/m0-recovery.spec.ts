@@ -1,7 +1,7 @@
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test, expect } from './fixtures';
 
-const panelTitles = ['Lanes', 'Files', 'Properties', 'Settings', 'Display', 'Dataset', 'Analyzers', 'Frequency Analysis', 'Record', 'RIR'];
+const panelTitles = ['Lanes', 'Files', 'Properties', 'Settings', 'Display', 'Dataset', 'Analyzers', 'Frequency Analysis', 'Record', 'RIR', 'Selection EQ', 'Inspect'];
 
 function notices(page: Page) {
   return page.locator('.mantine-Notification-root');

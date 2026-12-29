@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { notifications } from '@mantine/notifications';
 import { Loader, Modal } from '@mantine/core';
-import { IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconPlayerRecord, IconRepeat, IconCursorText, IconArrowsMove, IconDots } from '@tabler/icons-react';
+import { IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconPlayerRecord, IconRepeat, IconCursorText, IconArrowsMove, IconDots, IconEraser } from '@tabler/icons-react';
 import { ApiError, analyze, analyzers, armRecording, audioDevices, body, calibrateRecording, editLane, json, mixdown, notifyApiFailure, request, saveLane, startRecording, stepHistory, stopRecording, token } from './api/client';
 import { decodeFrame } from './api/frame';
 import type { FrameArray } from './api/frame';
@@ -17,6 +17,8 @@ import { fit, pan, zoom, formatTime, yToFrequency } from './state/viewport';
 import { SpectralLabels, SpectralLane } from './lanes/SpectralLane';
 import { AnalyzerLanePlot } from './lanes/AnalyzerLane';
 import { ExportSelection } from './lanes/ExportSelection';
+import { Inspect, SelectionEq } from './panels/AudioLab';
+import { SpectralBrush } from './lanes/SpectralBrush';
 import { TfSelection } from './lanes/TfSelection';
 import { EditMenu, SelectionActions, type SelectionCommands } from './lanes/SelectionActions';
 import type { TfSelection as TfSelectionState } from './state/tfSelection';
@@ -117,15 +119,15 @@ function WaveCanvas({ lane, view, channel }: { lane: Lane; view: Viewport; chann
     updates.current = scheduler;
     scheduler.change(current.current.view);
     return () => { scheduler.dispose(); controller.current?.abort(); updates.current = null; };
-  }, [lane.id, lane.version, lane.offset, lane.sr, size, channel]);
+  }, [lane.id, lane.version, lane.offset, lane.sr, channel]);
   useLayoutEffect(() => {
     controller.current?.abort();
     updates.current?.change(view);
-  }, [view]);
+  }, [view, size]);
   return <canvas ref={ref} aria-label={`Waveform ${lane.name}`} />;
 }
 
-function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, tool, moveLane, playhead, channel, children, mode, split, setSplit, onHover, commands, working, onTimeGroup, onMenu, showSelection, isSelected }: { lane: WorkspaceLane; view: Viewport; onWidth: (width: number) => void; selection: [number, number] | null; setSelection: (value: [number, number] | null) => void; setPlayhead: (value: number) => void; tool: 'time' | 'move' | 'frequency'; moveLane: (offset: number) => void; playhead: number; channel: number; children: React.ReactNode; mode: SpectralView['mode']; split: number; setSplit: (value: number) => void; onHover: (event: ReactPointerEvent<HTMLDivElement> | null) => void; commands?: SelectionCommands; working: boolean; onTimeGroup: (extend: boolean, grouped: boolean) => void; onMenu: (x: number, y: number) => void; showSelection: boolean; isSelected: boolean }) {
+function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, tool, moveLane, playhead, channel, children, mode, split, setSplit, onHover, commands, working, onTimeGroup, onMenu, showSelection, isSelected }: { lane: WorkspaceLane; view: Viewport; onWidth: (width: number) => void; selection: [number, number] | null; setSelection: (value: [number, number] | null) => void; setPlayhead: (value: number) => void; tool: 'time' | 'move' | 'frequency' | 'brush'; moveLane: (offset: number) => void; playhead: number; channel: number; children: React.ReactNode; mode: SpectralView['mode']; split: number; setSplit: (value: number) => void; onHover: (event: ReactPointerEvent<HTMLDivElement> | null) => void; commands?: SelectionCommands; working: boolean; onTimeGroup: (extend: boolean, grouped: boolean) => void; onMenu: (x: number, y: number) => void; showSelection: boolean; isSelected: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const drag = useRef<{ start: number; keepSelection: boolean } | null>(null);
   const handle = useRef<0 | 1 | null>(null);
@@ -254,7 +256,7 @@ export default function App() {
   const [lanes, setLanes] = useState<WorkspaceLane[]>([]); const [selected, setSelected] = useState('');
   const [view, setView] = useState<Viewport>({ t0: 0, secondsPerPx: 0.01 }); const [width, setWidth] = useState(600);
   const widthRef = useRef(width); widthRef.current = width;
-  const [tool, setTool] = useState<'time' | 'move' | 'frequency'>('time');
+  const [tool, setTool] = useState<'time' | 'move' | 'frequency' | 'brush'>('time');
   const [tfSelection, setTfSelection] = useState<TfSelectionState | null>(null);
   const showFrequencyMeasurements = tool === 'frequency' || tfSelection !== null;
   const [selection, setSelection] = useState<[number, number] | null>(null); const [playhead, setPlayhead] = useState(0);
@@ -276,6 +278,11 @@ export default function App() {
   const recordingTransition = useRef(false);
   const [working, setWorking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [brushSize, setBrushSize] = useState(24);
+  const [spectrumVisible, setSpectrumVisible] = useState(false);
+  const [eqVisible, setEqVisible] = useState(false);
+  const [inspectVisible, setInspectVisible] = useState(false);
+  const [eqRevision, setEqRevision] = useState(0);
   const [rirVisible, setRirVisible] = useState(false);
   const [directory, setDirectory] = useState<Directory | null>(null); const [path, setPath] = useState('~');
   const [tensorIntakes, setTensorIntakes] = useState<QueuedTensor[]>([]);
@@ -543,8 +550,13 @@ export default function App() {
       previous?.api.setActive();
       localStorage.setItem('vsr-layout', JSON.stringify(dock.toJSON()));
     }
-    if (!dock.api.getPanel('frequency-analysis')) {
-      dock.addPanel({ id: 'frequency-analysis', component: 'frequency-analysis', title: 'Frequency Analysis', position: { referencePanel: 'lanes', direction: 'below' }, initialHeight: 220 });
+    const spectrumPanel = dock.api.getPanel('frequency-analysis') ?? dock.addPanel({
+      id: 'frequency-analysis', component: 'frequency-analysis', title: 'Frequency Analysis',
+      position: { referencePanel: 'lanes', direction: 'below' }, initialHeight: 220,
+    });
+    setSpectrumVisible(spectrumPanel.api.isVisible);
+    const spectrumVisibility = spectrumPanel.api.onDidVisibilityChange(({ isVisible }) => setSpectrumVisible(isVisible));
+    if (!restored) {
       localStorage.setItem('vsr-layout', JSON.stringify(dock.toJSON()));
     }
     if (!dock.api.getPanel('record')) {
@@ -555,6 +567,14 @@ export default function App() {
     }
     const rir = dock.api.getPanel('rir') ?? dock.addPanel({ id: 'rir', component: 'rir', title: 'RIR', inactive: true,
       position: { referencePanel: 'frequency-analysis', direction: 'within' } });
+    const eq = dock.api.getPanel('selection-eq') ?? dock.addPanel({ id: 'selection-eq', component: 'selection-eq', title: 'Selection EQ', inactive: true,
+      position: { referencePanel: 'frequency-analysis', direction: 'within' } });
+    const inspect = dock.api.getPanel('inspect') ?? dock.addPanel({ id: 'inspect', component: 'inspect', title: 'Inspect', inactive: true,
+      position: { referencePanel: 'frequency-analysis', direction: 'within' } });
+    setEqVisible(eq.api.isVisible);
+    setInspectVisible(inspect.api.isVisible);
+    const eqVisibility = eq.api.onDidVisibilityChange(({ isVisible }) => setEqVisible(isVisible));
+    const inspectVisibility = inspect.api.onDidVisibilityChange(({ isVisible }) => setInspectVisible(isVisible));
     setRirVisible(rir.api.isVisible);
     const rirVisibility = rir.api.onDidVisibilityChange(({ isVisible }) => setRirVisible(isVisible));
     localStorage.setItem('vsr-layout', JSON.stringify(dock.toJSON()));
@@ -567,7 +587,7 @@ export default function App() {
     const activePanel = dock.api.onDidActivePanelChange(({ panel }) => refreshCatalogForPanel(panel?.id));
     refreshCatalogForPanel(dock.api.activePanel?.id);
     const resize = new ResizeObserver(() => dock.layout(element.clientWidth, element.clientHeight)); resize.observe(element);
-    return () => { resize.disconnect(); activePanel.dispose(); rirVisibility.dispose(); listener.dispose(); dockRef.current = null; dock.dispose(); };
+    return () => { resize.disconnect(); activePanel.dispose(); rirVisibility.dispose(); spectrumVisibility.dispose(); eqVisibility.dispose(); inspectVisibility.dispose(); listener.dispose(); dockRef.current = null; dock.dispose(); };
   }, [refreshAnalyzers]);
   const start = Math.min(0, ...lanes.map(lane => lane.offset));
   const end = Math.max(0.001, ...lanes.map(lane => lane.offset + laneDuration(lane)));
@@ -772,12 +792,26 @@ export default function App() {
     const { n_fft, win_length, window, window_param } = config;
     perform(() => editLane(laneId, { op, t0, t1, channel, params: { f_lo, f_hi, n_fft, win_length, window, window_param, gain_db } }));
   };
+  const chooseBrush = () => {
+    setSelection(null); setTimeGroup([]); setTfSelection(null); setTool('brush');
+  };
+  const openEq = () => {
+    const dock = dockRef.current;
+    if (!dock) return;
+    setEqRevision(n => n + 1);
+    const existing = dock.api.getPanel('selection-eq');
+    if (existing) { existing.api.setActive(); return; }
+    const panel = dock.addPanel({ id: 'selection-eq', component: 'selection-eq', title: 'Selection EQ',
+      position: dock.api.getPanel('frequency-analysis') ? { referencePanel: 'frequency-analysis', direction: 'within' } : { direction: 'below' } });
+    setEqVisible(panel.api.isVisible);
+    panel.api.onDidVisibilityChange(({ isVisible }) => setEqVisible(isVisible));
+  };
   const frequencyCommands: SelectionCommands = {
-    play: togglePlay, remove: () => editSpectrum('spectral_attenuate', '-inf'),
+    play: togglePlay, equalize: openEq, remove: () => editSpectrum('spectral_attenuate', '-inf'),
     gain: db => editSpectrum('spectral_attenuate', db), extract: () => editSpectrum('spectral_extract'),
   };
   const timeCommands = (lane: Lane): SelectionCommands => ({
-    play: togglePlay, remove: () => edit(lane, 'delete'), gain: db => edit(lane, 'gain', { gain_db: db }),
+    play: togglePlay, equalize: openEq, remove: () => edit(lane, 'delete'), gain: db => edit(lane, 'gain', { gain_db: db }),
     extract: () => edit(lane, 'spectral_extract'),
   });
   const step = (direction: 'undo' | 'redo', lane = activeAudio ?? audioLanes.at(0)) => {
@@ -817,6 +851,7 @@ export default function App() {
         {menuButton('Delete', commands.remove, 'Delete / Backspace')}
         {menuButton('Gain…', gain)}{menuButton('Silence', silence)}
         {menuButton('Extract to new lane', commands.extract)}
+        {menuButton('Selection EQ…', openEq)}
         {menuButton('Show in Frequency Analysis', () => dockRef.current?.api.getPanel('frequency-analysis')?.api.setActive())}
         {menuButton('Zoom to selection', () => zoomSelection(frequency), 'Z')}</>;
     } else {
@@ -889,6 +924,7 @@ export default function App() {
       if (key === 'z') zoomSelection(tfSelection !== null);
       if (event.key.toLowerCase() === 't') setTool('time');
       if (event.key.toLowerCase() === 'v') setTool('move');
+      if (event.key.toLowerCase() === 'b') chooseBrush();
       if (event.key.toLowerCase() === 'e') setTool('frequency');
       if (event.key === 'Home') setPlayhead(0);
       if (event.key === 'End') setPlayhead(end);
@@ -947,8 +983,29 @@ export default function App() {
   const naturalRange = spectralRange('auto80', activePackets, activeIsRaw);
   const panels: Record<string, React.ReactNode> = {
     dataset: <Dataset catalog={catalog} progress={datasetProgress} open={file => run(open(file).then(() => dockRef.current?.api.getPanel('lanes')?.api.setActive()))} />,
-    'frequency-analysis': <FrequencyAnalysis lanes={audioLanes} views={audioViews} selectedView={selectedView} channels={channels} selection={selection} playhead={playhead} hoverTime={analysisHover} tfSelection={tfSelection}
+    'frequency-analysis': <FrequencyAnalysis visible={spectrumVisible} playing={playing} lanes={audioLanes} views={audioViews} selectedView={selectedView} channels={channels} selection={selection} playhead={playhead} hoverTime={analysisHover} tfSelection={tfSelection}
       analyzerSpectra={analyzerSpectra.filter(item => lanes.some(lane => lane.id === item.lane))} selectedSpectrum={selectedSpectrum} onSelectSpectrum={setSelectedSpectrum} />,
+    'selection-eq': activeAudio ? <SelectionEq key={activeAudio.id + ':' + eqRevision} lane={activeAudio}
+      interval={analyzerInterval} channel={analyzerChannel ?? 0} visible={eqVisible} disabled={working || recording} playing={playing}
+      selection={tfSelection?.laneId === activeAudio.id ? tfSelection : undefined}
+      preview={(params, wet) => {
+        if (wet === undefined) { playback.current?.stop(); setPlaying(false); return; }
+        const player = playback.current ?? new Playback(); playback.current = player;
+        if (import.meta.env.DEV || import.meta.env.MODE === 'test') exposePlayback(player);
+        run(player.play([activeAudio], params.t0, params.t1, loop, { ...channels, [activeAudio.id]: params.channel },
+          (position, running) => { setPlayhead(position); setPlaying(running); }, undefined, undefined, wet ? { eq: params } : undefined));
+      }}
+      commit={({ t0, t1, channel, bands }) => perform(() => editLane(activeAudio.id, { op: 'equalize', t0, t1, channel, params: { bands } }))}
+    /> : <p>Select an audio lane for EQ.</p>,
+    inspect: activeAudio ? <Inspect key={activeAudio.id} lane={activeAudio} interval={analyzerInterval}
+      channel={analyzerChannel ?? 0} visible={inspectVisible} playhead={playhead}
+      locate={(start, end) => {
+        setPlayhead(start);
+        if (end !== undefined) { setTfSelection(null); setTimeGroup([activeAudio.id]); setSelection([start, end]); }
+        const span = width * view.secondsPerPx;
+        if (start < view.t0 || start >= view.t0 + span) setView({ ...view, t0: start - span / 3 });
+      }}
+    /> : <p>Select an audio lane to inspect.</p>,
     rir: <Rir lane={activeAudio} channel={activeAudio ? channels[activeAudio.id] ?? 0 : 0} changeChannel={channel => {
       if (activeAudio) setChannels(old => ({ ...old, [activeAudio.id]: channel }));
     }} active={rirVisible} devices={devices} disabled={working || recording} perform={perform}
@@ -1056,7 +1113,8 @@ export default function App() {
         const reading = unit === 'value' ? Number(value.toPrecision(9)) : value.toFixed(1);
         setHover(`${lane.name} · ${projectTime.toFixed(3)} s · ${Math.round((projectTime - lane.offset) * spectrum.lane.sr)} samples · ${frequency} · ≈${reading} ${unit}`);
       };
-      return <div className={`lane ${config.id === selectedView ? 'selected-view' : ''}`} key={config.id} style={{ height: config.height + (overlays.length ? 27 : 0) }}
+      const fillLane = audio && views.length === 1 && config.height === 160;
+      return <div className={`lane ${config.id === selectedView ? 'selected-view' : ''}`} key={config.id} style={{ height: fillLane ? 'max(160px, 100%)' : config.height + (overlays.length ? 27 : 0) }}
         data-view-id={config.id} data-lane-id={lane.id} onPointerDown={selectView} onFocus={selectView}>
         <div className="lane-header" onContextMenu={event => {
           if (!audio) return;
@@ -1120,6 +1178,10 @@ export default function App() {
           playhead={playhead} channel={selectedChannel} setPlayhead={setPlayhead} tool={tool} moveLane={offset => patch(lane.id, { offset })}>
           {spectrum && mode !== 'W' && <div className="spectral-stack" style={{ height: mode === 'S' ? '100%' : `${(1 - split) * 100}%` }}>
             {channelList.map(channel => <SpectralLane key={channel} lane={spectrum.lane} config={spectrum.config} view={view} channel={channel} onFrame={onFrame}>
+              {tool === 'brush' && audio && audioConfig && (audioConfig.transform === 'stft'
+                ? <SpectralBrush lane={audio} channel={channel} config={audioConfig} view={view} diameter={brushSize}
+                    disabled={working || recording} commit={edit => { selectView(); perform(() => editLane(lane.id, edit)); }} />
+                : <span className="brush-hint">Use STFT to erase</span>)}
               {audioConfig && (tool === 'frequency' || tfSelection?.viewId === config.id) && <TfSelection active={tool === 'frequency'} laneId={lane.id}
                 channel={channel} config={{ ...audioConfig, yscale: viewScale(audioConfig) }} viewport={view} selection={tfSelection}
                 setSelection={value => { setSelection(null); setTimeGroup([]); selectView(); setTfSelection(value); }}
@@ -1146,7 +1208,7 @@ export default function App() {
         </>}</div>
         <div className="row-resizer" onPointerDown={event => {
           event.currentTarget.setPointerCapture(event.pointerId);
-          event.currentTarget.dataset.start = String(event.clientY); event.currentTarget.dataset.height = String(config.height);
+          event.currentTarget.dataset.start = String(event.clientY); event.currentTarget.dataset.height = String(fillLane ? (event.currentTarget.parentElement as HTMLElement).clientHeight : config.height);
         }} onPointerMove={event => {
           if (event.currentTarget.hasPointerCapture(event.pointerId)) update({ height: Math.max(80, Number(event.currentTarget.dataset.height) + event.clientY - Number(event.currentTarget.dataset.start)) });
         }} />
@@ -1159,7 +1221,9 @@ export default function App() {
     </div>)}</div></div>,
   };
   return <><header><strong>vsr</strong><div className="toolbar-group"><button title="Play / pause" disabled={!audioLanes.length || recording} onClick={togglePlay}>{playing ? <><IconPlayerPause size={14} />Pause</> : <><IconPlayerPlay size={14} />Play</>}</button><button title="Stop" disabled={recording && working} onClick={() => { if (recording) { stopTake(); return; } playback.current?.stop(tfSelection?.t0 ?? (selection ? selection[0] : 0)); setPlayhead(tfSelection?.t0 ?? (selection ? selection[0] : 0)); setPlaying(false); }}><IconPlayerStop size={14} />Stop</button><button title="Loop (L)" className={loop ? "active" : ""} aria-pressed={loop} onClick={() => setLoop(value => !value)}><IconRepeat size={14} />Loop</button><button className="record-transport" aria-pressed={recording} title={recording ? 'Stop recording' : 'Start recording'}
-      disabled={working || (!recording && !canRecord)} onClick={toggleRecord}><IconPlayerRecord size={14} />{recording ? 'Stop Rec' : 'Record'}</button></div><div className="toolbar-group"><button title="Export visible area to PDF" aria-label="Export visible area to PDF" aria-pressed={exporting} onClick={() => { if (exporting) finishExport(); else { exportRef.current = true; if (hoverFrame.current !== null) { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = null; } setExporting(true); } }}>PDF</button><button title="Time selection (T)" className={tool === 'time' ? 'active' : ''} aria-pressed={tool === 'time'} onClick={() => setTool('time')}><IconCursorText size={14} />T</button><button title="Time-frequency selection (E)" className={tool === 'frequency' ? 'active' : ''} aria-pressed={tool === 'frequency'} onClick={() => setTool('frequency')}>E</button><button title="Move lane (V)" className={tool === 'move' ? 'active' : ''} aria-pressed={tool === 'move'} onClick={() => setTool('move')}><IconArrowsMove size={14} />V</button><button title="Mixdown" disabled={!audioLanes.length || working} onClick={openMixdown}>Mixdown</button></div><div className={`toolbar-group measurements ${showFrequencyMeasurements ? "tf-measurements" : ""}`}><span>Playhead {formatTime(playhead)}</span>{(['Start', 'End', 'Duration'] as const).map((label, i) => <label key={label}>{label} <TimeInput label={label} value={tfSelection ? (i === 2 ? tfSelection.t1 - tfSelection.t0 : i === 0 ? tfSelection.t0 : tfSelection.t1) : selection ? (i === 2 ? selection[1] - selection[0] : selection[i]) : 0} onChange={n => { if (tfSelection) { const fixed = i === 0 ? tfSelection.t1 : tfSelection.t0; const moving = i === 2 ? fixed + n : n; const t0 = Math.min(fixed, moving); const t1 = Math.max(fixed, moving); setTfSelection({ ...tfSelection, t0, t1 }); return i === 2 ? t1 - t0 : i === 0 ? t0 : t1; } const current = selection ?? [0, 0]; const fixed = i === 0 ? current[1] : current[0]; const moving = i === 2 ? fixed + n : n; const next: [number, number] = [Math.min(fixed, moving), Math.max(fixed, moving)]; setSelection(next); return i === 2 ? next[1] - next[0] : next[i]; }} /></label>)}{showFrequencyMeasurements && (['Low Hz', 'High Hz'] as const).map((label, i) => tfSelection ?
+      disabled={working || (!recording && !canRecord)} onClick={toggleRecord}><IconPlayerRecord size={14} />{recording ? 'Stop Rec' : 'Record'}</button></div><div className="toolbar-group"><button title="Export visible area to PDF" aria-label="Export visible area to PDF" aria-pressed={exporting} onClick={() => { if (exporting) finishExport(); else { exportRef.current = true; if (hoverFrame.current !== null) { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = null; } setExporting(true); } }}>PDF</button><button title="Time selection (T)" className={tool === 'time' ? 'active' : ''} aria-pressed={tool === 'time'} onClick={() => setTool('time')}><IconCursorText size={14} />T</button><button title="Time-frequency selection (E)" className={tool === 'frequency' ? 'active' : ''} aria-pressed={tool === 'frequency'} onClick={() => setTool('frequency')}>E</button><button title="Spectral eraser (B)" aria-pressed={tool === 'brush'} className={tool === 'brush' ? 'active' : ''} onClick={chooseBrush}><IconEraser size={14} />B</button>
+      {tool === 'brush' && <label title="Eraser diameter"><input aria-label="Eraser diameter" type="range" min={4} max={100} value={brushSize} onChange={e => setBrushSize(Number(e.target.value))} />{brushSize}px</label>}
+      <button title="Move lane (V)" className={tool === 'move' ? 'active' : ''} aria-pressed={tool === 'move'} onClick={() => setTool('move')}><IconArrowsMove size={14} />V</button><button title="Mixdown" disabled={!audioLanes.length || working} onClick={openMixdown}>Mixdown</button></div><div className={`toolbar-group measurements ${showFrequencyMeasurements ? "tf-measurements" : ""}`}><span>Playhead {formatTime(playhead)}</span>{(['Start', 'End', 'Duration'] as const).map((label, i) => <label key={label}>{label} <TimeInput label={label} value={tfSelection ? (i === 2 ? tfSelection.t1 - tfSelection.t0 : i === 0 ? tfSelection.t0 : tfSelection.t1) : selection ? (i === 2 ? selection[1] - selection[0] : selection[i]) : 0} onChange={n => { if (tfSelection) { const fixed = i === 0 ? tfSelection.t1 : tfSelection.t0; const moving = i === 2 ? fixed + n : n; const t0 = Math.min(fixed, moving); const t1 = Math.max(fixed, moving); setTfSelection({ ...tfSelection, t0, t1 }); return i === 2 ? t1 - t0 : i === 0 ? t0 : t1; } const current = selection ?? [0, 0]; const fixed = i === 0 ? current[1] : current[0]; const moving = i === 2 ? fixed + n : n; const next: [number, number] = [Math.min(fixed, moving), Math.max(fixed, moving)]; setSelection(next); return i === 2 ? next[1] - next[0] : next[i]; }} /></label>)}{showFrequencyMeasurements && (['Low Hz', 'High Hz'] as const).map((label, i) => tfSelection ?
       <label className="frequency-measurement" key={label}>{label} <TimeInput label={label} value={i === 0 ? tfSelection.f_lo : tfSelection.f_hi} onChange={n => { const source = audioLanes.find(lane => lane.id === tfSelection.laneId); const bounded = Math.max(0, Math.min(source ? source.sr / 2 : n, n)); const next = i === 0 ? (bounded < tfSelection.f_hi ? { ...tfSelection, f_lo: bounded } : tfSelection) : (bounded > tfSelection.f_lo ? { ...tfSelection, f_hi: bounded } : tfSelection); setTfSelection(next); return i === 0 ? next.f_lo : next.f_hi; }} /></label>
       : <div className="frequency-measurement" key={label} aria-hidden="true" />)}</div>{takeState !== 'idle' && meter && <InputMeter meter={meter} />}</header><div ref={host} className="dock" />{Object.entries(targets).map(([id, element]) => createPortal(panels[id], element, id))}{currentTensor && <TensorInterpretation key={currentTensor.id} tensor={currentTensor.tensor} close={closeTensor} opened={file => { if (currentTensor.remember) remember(file); closeTensor(); }} />}{exporting && <ExportSelection finish={finishExport} />}
     {menu && menu.kind !== 'frequency' && createPortal(renderMenu(menu), document.body)}
@@ -1200,7 +1264,7 @@ export default function App() {
     </Modal>}
     {shortcutHelp && <Modal opened onClose={() => setShortcutHelp(false)} title="Keyboard shortcuts">
       <dl className="shortcut-list">{[
-        ['T / E / V', 'Time selection / T-F selection / Move lane'], ['Space / L', 'Play or stop / Toggle loop'],
+        ['T / E / B / V', 'Time selection / T-F selection / Spectral eraser / Move lane'], ['Space / L', 'Play or stop / Toggle loop'],
         ['Delete / Backspace', 'Delete selection'], ['Ctrl/Cmd+X / C / V', 'Cut / Copy / Paste'],
         ['Ctrl/Cmd+Z / Shift+Z', 'Undo / Redo'], ['Ctrl/Cmd+S / Shift+S', 'Save / Save As'],
         ['= / − / 0 / Z', 'Zoom in / Zoom out / Show all / Zoom to selection'], ['Home / End', 'Move playhead to start / end'],

@@ -78,7 +78,7 @@ header .measurements { color:var(--text-dim); }
 header .measurements span { color:var(--text); white-space:nowrap; }
 header .measurements label { white-space:nowrap; }
 header input { padding:0 6px; color:var(--text); }
-.dock { background:var(--bg); }
+.dock { background:var(--bg); overflow:hidden; min-width:0; }
 .dock .dv-tabs-and-actions-container { background:var(--panel); border-bottom:1px solid var(--border); }
 .dock .dv-tabs-container > .dv-tab { color:var(--text-dim); border-bottom:2px solid transparent; padding:0 2px; }
 .dock .dv-tabs-container > .dv-tab.dv-active-tab { color:var(--text); background:var(--panel-2); border-bottom-color:var(--accent); }
@@ -147,7 +147,7 @@ header input { padding:0 6px; color:var(--text); }
 .tf-e { right:-5px; top:calc(50% - 4px); cursor:ew-resize; } .tf-w { left:-5px; top:calc(50% - 4px); cursor:ew-resize; }
 .tf-ne { top:-5px; right:-5px; cursor:nesw-resize; } .tf-nw { top:-5px; left:-5px; cursor:nwse-resize; }
 .tf-se { bottom:-5px; right:-5px; cursor:nwse-resize; } .tf-sw { bottom:-5px; left:-5px; cursor:nesw-resize; }
-.tf-toolbar { position:absolute; bottom:100%; left:0; z-index:6; }
+.tf-toolbar { position:absolute; left:0; z-index:6; }
 .spectral-surface { position:relative; }
 .tf-inactive { pointer-events:none; }
 .tf-inactive .tf-toolbar { pointer-events:auto; }
@@ -340,3 +340,59 @@ header .tf-measurements { flex-wrap:wrap; min-width:0; max-width:100%; }
 .rir-measure-fields label > :is(input, select) { width:100%; }
 .rir-measure fieldset > :is(.rir-controls, .rir-band-controls) { margin-top:8px; }
 .rir-measure-result { display:grid; gap:3px; margin-top:8px; overflow-wrap:anywhere; }
+
+/* Keep the plot geometry stable when the T-F coordinate fields appear. */
+@media (max-width:1520px) {
+  header .measurements { flex-basis:100%; flex-wrap:wrap; min-width:0; }
+}
+@media (max-width:730px) {
+  header .toolbar-group { flex-wrap:wrap; }
+}
+
+/* Single-file spectral editing and inspection */
+.dock .dv-tabs-container:has(> .dv-tab:nth-child(5)) > .dv-tab { flex:0 1 auto; padding-inline:8px; }
+.dock .dv-tabs-container:has(> .dv-tab:nth-child(5)) > .dv-tab.dv-active-tab { flex:0 1 auto; }
+.dock .dv-tabs-container:has(> .dv-tab:nth-child(5)) .dv-default-tab-content { min-width:20px; }
+.dock .dv-tabs-container:has(> .dv-tab:nth-child(5)) .dv-default-tab { gap:4px; }
+
+.brush-surface { position:absolute; inset:0; z-index:4; overflow:hidden; cursor:none; touch-action:none; }
+.brush-surface canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; }
+.brush-surface > div { position:absolute; pointer-events:none; border:1.5px solid white; border-radius:50%; box-shadow:0 0 0 1px #131920; }
+.brush-surface:not(:hover) > div { visibility:hidden; }
+.brush-hint { position:absolute; top:6px; left:6px; background:var(--panel); padding:4px 8px; }
+.time-toolbar, .tf-toolbar { gap:2px; padding:2px; border:1px solid #4d5c69; border-radius:5px; box-shadow:0 2px 8px #0007; }
+.time-toolbar output, .tf-toolbar output { min-width:43px; color:var(--wave); font-size:11px; text-align:center; }
+.frequency-analysis { overflow:auto; }
+.frequency-controls { gap:4px 8px; }
+.frequency-controls input[type=number] { width:54px; height:24px; color:var(--text); }
+.lab-peak { color:#ffd166; white-space:nowrap; }
+.audio-lab { height:100%; display:flex; flex-direction:column; gap:5px; padding:6px 10px; overflow:auto; background:var(--panel); }
+.lab-bar, .lab-bar label { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.lab-bar label, .lab-range, .audio-lab small { color:#a7b6c4; }
+.lab-bar input { width:70px; }
+.lab-bar input, .lab-bar select { color:var(--text); height:24px; }
+.lab-grow { flex:1; }
+.lab-bar button[aria-pressed=true] { color:#73e7d0; border-color:#409f8b; background:#1b3536; }
+.lab-primary:not(:disabled) { color:#112b29; font-weight:600; background:#69e0c3; border-color:#69e0c3; }
+.eq-plot { position:relative; margin:7px 16px 17px 53px; flex:1; min-height:80px; background:#171c21; cursor:crosshair; user-select:none; touch-action:none; }
+.eq-plot svg { width:100%; height:100%; position:absolute; inset:0; }
+.eq-plot span { position:absolute; height:100%; border-left:1px solid #55657055; padding-top:0; line-height:14px; pointer-events:none; }
+.eq-plot span::after { content:attr(data-label); color:#a7b6c4; position:absolute; left:0; top:100%; font-size:10px; transform:translateX(-50%); }
+.eq-plot small { position:absolute; right:calc(100% + 6px); white-space:nowrap; }
+.eq-plot small:last-of-type { bottom:0; }
+.eq-plot button { position:absolute; transform:translate(-50%,-50%); border:1px solid #69e0c3; background:#182e2c; border-radius:50%; width:18px; min-width:0; height:18px; min-height:0; padding:0; font-size:11px; cursor:grab; }
+.eq-plot button.selected { background:#69e0c3; color:#122b26; box-shadow:0 0 0 3px #69e0c32c; }
+.lab-detail { display:grid; flex:1; min-height:94px; grid-template-columns:minmax(220px,1fr) minmax(265px,1fr); gap:12px; }
+.measurement { min-width:0; position:relative; }
+.measurement-plot { position:absolute; inset:0; }
+.measurement small { position:absolute; right:0; top:0; background:var(--panel); }
+.lab-metrics { display:grid; gap:3px 12px; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); align-content:start; overflow:auto; }
+.lab-metrics > * { display:flex; justify-content:space-between; border:0; padding:4px 6px; height:24px; background:var(--panel-2); }
+.lab-metrics button { color:#76bcff; cursor:pointer; }
+.lab-metrics strong { font-weight:500; color:#77deca; }
+.diagnostic-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(248px,1fr)); gap:4px; }
+@media (max-width:660px) {
+  .lab-detail { display:block; }
+  .measurement { min-height:130px; }
+  .lab-metrics { overflow:visible; }
+}

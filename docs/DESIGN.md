@@ -80,6 +80,7 @@ Chrome（React + TS）                         Python（FastAPI + uvicorn，单�
 
 CLI（入口 `vsr = vsr.cli:main`）：
 
+- macOS 可双击仓库根目录的 `VSR.command`，复用本地虚拟环境与构建产物。缺少环境时执行 `uv sync --frozen`，缺少前端或源码更新后执行 `npm run build`（首次使用以 `npm ci` 安装依赖）。
 - `vsr [paths...]`：若本机已有运行中的 server（`$VSR_HOME/runtime.json` 存在、pid 存活、`/api/ping` 可达），把 paths 交给它打开并打开浏览器；否则启动 server、打开浏览器、加载 paths。
 - `vsr serve [--host 127.0.0.1] [--port 8765] [--no-browser] [--dev]`。端口被占用时依次尝试后续 10 个端口。`--dev`：不打开浏览器，打印 Vite dev server 地址（带 token）。
 
@@ -214,6 +215,7 @@ Session 与文件：
 分析：
 
 - `POST /lanes/{id}/spectrum {t0, t1, channel, method, n_fft, win_length, hop, window, window_param, stats, unit, active_only}` → §8.4
+- `POST /lanes/{id}/analysis` → §8.7。公共字段为 `kind,t0,t1,channel`，时间为项目秒，声道从 0 开始。`levels` 使用 `window_ms,sine_reference`，`phase` 使用 `compare,window_ms`，`loudness` 使用单声道或所选声道对（`compare`），`diagnostics` 使用 `silence_db,silence_ms,click_factor`，`eq` 使用 §15 的 `bands`。响应为 framed f32 图表，header 给出数值、单位与可跳转位置。`/pcm` 可带 JSON 参数 `eq={t0,t1,bands,channel}`，与矩形 mask 互斥；先按 §15 在完整选区上处理，再按原 PCM 规则取块，不写入编辑历史。
 - `GET /analyzers`、`POST /analyzers/{id}/run {lane, t0?, t1?, channel?, params}` → `{kind, lanes, result}`：`lanes` 为新建或更新的 lane id；Spectrum 与 Scalars 的数据放在 `result` 中（Spectrum 为 framed，Scalars 为 JSON），由前端面板保存，不成为 lane。见 §12
 - `POST /rir/analyze`、`POST /rir/measure`、`POST /rir/sweep_preview` → §14
 
@@ -281,6 +283,14 @@ Session 与文件：
 
 `vsr.dsp.active_frames(x, sr)`：在 mono（多通道取均值）上以 20 ms 窗、10 ms hop 计算帧 RMS dBFS；活动帧 = 帧 RMS > max(帧 RMS) − 40 dB 且 > −70 dBFS。其他帧长的分析（Welch、LTAS）中，一帧的中心落在某个活动帧中心 ±5 ms 内时计为活动。`vad.energy` 插件与数据集指标都复用这个函数。M1 交付。
 
+### 8.7 单文件分析
+
+分析区间取当前 audio lane 与时间选区的交集，矩形选框取其时间范围，亦可选全文件。§8.4 的单帧频谱可随播放头、鼠标或选区中心，频谱可定格 8 组、选择声道、拷贝数据、切换线 / 面积 / 柱状和调整显示参考电平。标示最强非 DC 频点和相对 A4 = 440 Hz 的最近音名及音分差。该读数是谱峰而非 F0。
+
+- 振幅按所选声道统计峰值、样本极值、DC、疑似削波（绝对值 ≥ 1）、有效 PCM 位数、整体 RMS 及逐窗最小、最大、平均 RMS（非重叠，包含尾窗）、动态范围与 RMS 直方图。RMS 参考为满幅方波或正弦（+3.0103 dB）。有效动态范围按非静音窗 P95 − P5 估计。零能量的电平与无定义量以 null 表示，界面显示「—」。
+- 相位表按窗口显示两声道归一化内积，静音时无读数。响度按 BS.1770 K 加权及 −70 LUFS / 相对 −10 LU 双门限积分，400 ms 瞬时、3 s 短时，100 ms 步长；LRA 按 EBU Tech 3342，绝对门限后相对 −20 LU，P95 − P10。窗口不足时不报告相应量。True peak 用四倍多相插值估算。多通道只按明确选择的声道对计算。
+- 诊断按连续削波样本、连续 10 ms 低 RMS 窗、相对邻域差分幅度异常的孤立脉冲列出候选；支持返回原时间轴定位，扫描不自动修改音频。
+
 ## 9. 前端
 
 ### 9.1 布局（dockview；布局 JSON 存 localStorage）
@@ -291,6 +301,8 @@ Session 与文件：
 - 右侧 tab 组：Display（当前 lane 的显示与频谱设置：preset 下拉（§16）、各参数、"应用到所有 lane"、"Copy spec"）、Analyzers、Properties（lane 元数据、sr、通道、时长、source、录音警告）、Settings（计算设备，§4）。
 - 底部 tab 组：Frequency Analysis、RIR、Record。
 - 底部状态栏：hover 读数——lane 名、时间（秒与样本）、频率（Hz；mel 模式另给通道号）、数值（dB 或振幅）。
+
+底部增加 Selection EQ 和 Inspect 两个面板，共用当前 lane 和选区；可切换整段与选区。只有一个 audio view 时默认填满可用绘图区，仍可拖动改变高度。频谱工具 B 为可调直径的自由擦除笔；选区工具条显示当前相对增益，并可直接打开 EQ。
 
 ### 9.2 Lanes 视图
 
@@ -541,6 +553,9 @@ M5 同时交付 `docs/plugins.md`：一页插件编写说明，含上面 F0 例�
 - 每次编辑（`copy` 除外）：压入 undo snapshot → 修改 → version + 1 → dirty = True → 其派生 lane 置 stale → 广播 `lanes_changed`。`POST /lanes/{id}/undo`、`POST /lanes/{id}/redo`。
 - 保存：`POST /lanes/{id}/save {path?, subtype}`，格式由扩展名决定，只支持 wav / flac。path 为空表示写回 source 路径，只在 source 是 wav / flac 文件、且该 lane 是这个文件对应的唯一 lane 时允许（前端先确认）；其他情况（tensor 文件、mp3 / ogg、push / upload / record 来源、一个文件拆出的多条 lane）返回 400，前端转为 Save As。原子写入（§4）。dirty 的 lane 名称前显示 `•`，关闭前确认。
 
+- `equalize` 的 `params.bands` 为 1–8 段参数 EQ，每段为 `{kind,hz,q,gain_db}`。频率小于 Nyquist，Q 为 0.1–100，增益为 ±24 dB。peak / low_shelf / high_shelf / lowpass / highpass / notch / bandpass 按 Audio EQ Cookbook 的二阶节串联；只作用于半开时间选区，边界在区间内用最长 5 ms 半余弦过渡。试听与应用共用计算。无选区时目标为整条，应用后可撤销。频率响应以 dB 显示。
+- 自由擦除复用 `spectral_attenuate` 的 −inf 与 §15 的 STFT。可选 `params.brush={points,radius_s,radius_y,scale}` 以项目秒和 Hz 表示笔迹点，纵向半径使用线性 Hz 或 ln(Hz) 坐标，投影到与绘图一致的坐标系。沿连续线段以到笔迹的椭圆归一化距离构造 mask，半径内侧 72% 全擦，余下为半余弦过渡。一笔一次撤销。仅在 STFT 视图使用。
+
 ## 16. 配套 skill 与公共 Python API
 
 vsr 随包发布一个 speech visualization 标准 skill：`src/vsr/skills/vsr-speech-visualization/`（`SKILL.md` + `presets.toml`）。skill 是标准，vsr 是它的实现：
@@ -755,3 +770,4 @@ D58（2026-11-27）：Compose 将仓库旁的 `data/` 只读挂载到容器 `/da
 D59（2026-11-27）：浏览器存储视为信任边界。`vsr-layout` 不是合法 JSON 或被 dockview 的 `fromJSON` 拒绝时丢弃，改建默认布局，并显示一条 notification 告知已重置；恢复的布局缺少面板时先补 Lanes（放在 Frequency Analysis 上方，没有时放在最左），再只以当时已存在的面板为参照补齐 Files、Properties、Settings、Display 与其余面板，补入的 inspector 面板不改变原有的活动标签。`vsr-recent` 不是 JSON 字符串数组时按空列表处理。WS 连接建立时刷新一次 `/session`，补上连接注册前广播的 lane 变化；页面存续期间 WS 关闭时显示常驻 notification，提示重新载入页面，不自动重连或重试。
 D60（2026-11-27）：Docker 镜像的最终阶段设置环境变量 `NUMBA_CPU_NAME=generic`，放在 `uv sync` 之后，以便复用依赖层缓存。在 Apple M4 上以 Colima 运行的 Linux VM 里，numba 按宿主 CPU 名编译的代码（未装 pyworld 时 f0 内置插件调用的 `librosa.pyin` / `librosa.yin`）会因 SIGILL（exit 132）终止整个 server；改为 generic 目标后可正常运行。这是部署镜像的运行环境，不属于 vsr 的选项，也不由 vsr 读取。
 D61（2026-11-27）：原子写入（显式保存的音频，以及 `vsr scan` 的 CSV / NPZ 输出）仍使用同目录临时文件 + `os.replace`。新文件的权限为 0o666 去掉 umask 后的默认值，不再是 mkstemp 的 0o600。覆盖已有文件时，在写完临时文件之后、替换之前套用原文件的权限位，因此覆盖保留原权限，只读的原文件也能照旧被覆盖。写入中途失败时原文件不受影响，临时文件会被删除。覆盖已有文件时临时文件先以 0o600 创建，写完后、os.replace 之前再套用原文件权限位，较严格的原权限在写入期间不对其他本地用户开放。
+D63（2026-12-29）：按 Human 确认的范围扩展 §4、§7、§8、§9、§15，增加单文件频率分析、选区 EQ、相位、振幅、响度、诊断与自由擦除。计算由现有后端依赖完成，保留原文件显式保存要求，不增加 Remix 或音频交付流程。macOS 入口 VSR.command 在缺少项目环境或前端构建已过期时使用现有 uv 和 npm 工作流准备工作区，再调用 vsr。

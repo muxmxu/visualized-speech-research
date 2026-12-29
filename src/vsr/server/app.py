@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, model_validator
+from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, ValidationError, model_validator
 from scipy.signal import get_window, resample_poly
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -28,7 +28,9 @@ import vsr.api as api
 from vsr.analyzers.registry import Registry
 from vsr.config import home, load_config
 from vsr.device import select_device
+from vsr.dsp.analysis import peak_note
 from vsr.dsp.edit import masked_interval
+from vsr.dsp.equalizer import equalize
 from vsr.dsp.spectrum import NoEligibleFrames, spectrum
 from vsr.dsp.waveform import waveform
 from vsr.frame import decode_frame, encode_frame
@@ -45,6 +47,7 @@ from vsr.io.tensors import (
     tensor_tree,
 )
 from vsr.presets import preset_definitions, resolve_preset
+from vsr.server.routes_analysis import EqPreview, check_bands, register_analysis
 from vsr.server.routes_analyzers import register_analyzers
 from vsr.server.routes_datasets import register_datasets
 from vsr.server.routes_edit import register_edit
@@ -477,11 +480,20 @@ def create_app(
         window: Literal["hann", "hamming", "blackman", "blackmanharris", "kaiser", "gaussian"]
         | None = None,
         window_param: FiniteFloat | None = None,
+        eq: str | None = None,
     ):
         if t1 <= t0 or sr <= 0:
             raise HTTPException(422, "Invalid interval or sample rate")
         fields = (selection_t0, selection_t1, f_lo, f_hi, n_fft, win_length, window, window_param)
         masked = any(value is not None for value in fields)
+        preview = None
+        if eq is not None:
+            if masked:
+                raise HTTPException(422, "EQ cannot be combined with a spectral mask")
+            try:
+                preview = EqPreview.model_validate_json(eq)
+            except ValidationError as exc:
+                raise HTTPException(422, str(exc)) from exc
         if masked:
             if any(value is None for value in fields):
                 raise HTTPException(422, "Incomplete mask parameters")
@@ -533,6 +545,26 @@ def create_app(
             else:
                 read_start, read_end = source_start, source_end
             data = data[:, read_start:read_end].clone()
+            if preview is not None:
+                check_bands(preview.bands, source_sr)
+                if preview.channel >= lane.data.shape[0] or (
+                    channel is not None and preview.channel != channel
+                ):
+                    raise HTTPException(422, "Invalid EQ channel")
+                a = max(0, round((preview.t0 - offset) * source_sr))
+                b = min(total, round((preview.t1 - offset) * source_sr))
+                if b <= a:
+                    raise HTTPException(422, "Empty EQ interval")
+                samples = lane.data[preview.channel, a:b].numpy()
+        if preview is not None:
+            first, last = max(a, read_start), min(b, read_end)
+            if last > first:
+                target = preview.channel if channel is None else 0
+                with _heavy_compute:
+                    filtered = equalize(samples, source_sr, preview.bands)
+                data.numpy()[target, first - read_start : last - read_start] = filtered[
+                    first - a : last - a
+                ]
         if masked and start != end:
             # Check the same squared overlap that ISTFT divides by, including lane edges.
             padded_window = np.pad(w, ((n_fft - win_length) // 2, (n_fft - win_length + 1) // 2))
@@ -612,8 +644,15 @@ def create_app(
                 raise HTTPException(422, "Interval contains insufficient samples")
             if body.method == "full" and end - start > 2**24:
                 raise HTTPException(422, "Full spectrum interval exceeds 2^24 samples")
-            data = lane.data[body.channel : body.channel + 1].clone()
             sr = lane.sr
+            data = lane.data[body.channel : body.channel + 1]
+            if body.method == "frame":
+                # During scrubbing, copy only the window to the compute device.
+                left = start - body.win_length // 2
+                first = max(0, left)
+                data = data[:, first : left + body.win_length]
+                t0, t1 = (start - first) / sr, (start - first + 1) / sr
+            data = data.clone()
         params = body.model_dump(exclude={"channel", "t0", "t1"}) | {"t0": t0, "t1": t1}
         try:
             if body.method == "welch":
@@ -629,12 +668,19 @@ def create_app(
         return Response(
             encode_frame(
                 {"values": values[0].numpy(), "freqs": freqs.numpy()},
-                {"unit": unit, "stats": stats},
+                {
+                    "unit": unit,
+                    "stats": stats,
+                    "peak": peak_note(freqs.numpy(), values[0, 0].numpy())
+                    if len(freqs) > 1
+                    else None,
+                },
             ),
             media_type="application/octet-stream",
             headers={"Cache-Control": "no-store"},
         )
 
+    register_analysis(app, session, find_audio, _heavy_compute)
     register_analyzers(app, session, find, connections, _heavy_compute, analyzers)
     register_edit(app, session, find_audio, _heavy_compute, connections)
     datasets = register_datasets(

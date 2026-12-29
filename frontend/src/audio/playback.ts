@@ -1,11 +1,11 @@
 import { notifications } from '@mantine/notifications';
 import { ApiError, request } from '../api/client';
 import { decodeFrame, type FrameArray } from '../api/frame';
-import type { Lane } from '../api/types';
+import type { EqPreview, Lane } from '../api/types';
 import type { TfSelection } from '../state/tfSelection';
 import type { SpectralView } from '../state/spectralViews';
 
-type Mask = { selection: TfSelection; view: SpectralView };
+type Mask = { selection: TfSelection; view: SpectralView } | { eq: EqPreview };
 
 export function chunkBounds(start: number, end: number, sr: number): [number, number][] {
   const result: [number, number][] = [];
@@ -102,7 +102,8 @@ export class Playback {
         if (last > first) {
           const params = new URLSearchParams({ t0: String(lane.offset + first / sr), t1: String(lane.offset + last / sr), sr: String(sr) });
           if (lane.channels > 2) params.set('channel', String(channels[lane.id] ?? 0));
-          if (mask) { const { selection, view } = mask; Object.entries({ selection_t0: selection.t0, selection_t1: selection.t1, f_lo: selection.f_lo, f_hi: selection.f_hi, n_fft: view.n_fft, win_length: view.win_length, window: view.window, window_param: view.window_param }).forEach(([key, value]) => params.set(key, String(value))); }
+          if (mask && 'eq' in mask) params.set('eq', JSON.stringify(mask.eq));
+          else if (mask) { const { selection, view } = mask; Object.entries({ selection_t0: selection.t0, selection_t1: selection.t1, f_lo: selection.f_lo, f_hi: selection.f_hi, n_fft: view.n_fft, win_length: view.win_length, window: view.window, window_param: view.window_param }).forEach(([key, value]) => params.set(key, String(value))); }
           let response: Response;
           try {
             response = await request(`/lanes/${lane.id}/pcm?${params}`);

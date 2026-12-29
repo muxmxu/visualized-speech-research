@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- macOS 双击 `VSR.command` 启动，拖入音频后按 `0` 查看全段。单条音频默认铺满绘图区。
+- 按 `E` 在频谱上框选，Space 试听、拖动增益条调整 ±24 dB、Delete 擦除。按 `B` 沿干扰声涂抹，可调笔径。每笔可单独撤销，只有显式保存才写入源文件。
+- 点选框上的 EQ，按选框预设中心频率和 Q。在 Selection EQ 拖动控制点，切换 Original 和 Preview EQ 试听。Apply EQ 在所选时间和声道内应用滤波器，频率范围由曲线决定。
+- Frequency Analysis 支持短时谱峰与音名、8 组曲线定格和复制数据。Inspect 可检查振幅、双声道相位相关性、响度、疑似削波、脉冲和静音。点击诊断结果定位到原音频。
+
 ## 0.3.0 - 2026-11-27
 
 ### Added
