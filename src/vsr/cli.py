@@ -12,10 +12,12 @@ import webbrowser
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
+from urllib.parse import quote
 
 import uvicorn
 
 from vsr.config import home, load_config
+from vsr.io.listening import listening_page
 from vsr.io.tensors import TENSOR_EXTENSIONS
 from vsr.server.app import OPEN_LAUNCH_HEADER, create_app
 
@@ -48,7 +50,9 @@ def running() -> dict | None:
         return None
 
 
-def open_browser(url: str, launch_id: str | None) -> None:
+def open_browser(url: str, launch_id: str | None, page: Path | None = None) -> None:
+    if page is not None:
+        webbrowser.open(page.as_uri(), new=2)
     if launch_id is None:
         webbrowser.open(url)
     else:
@@ -64,6 +68,8 @@ def serve(
     paths: list[str],
     *,
     launch_id: str | None = None,
+    page: Path | None = None,
+    listening: str | None = None,
 ) -> None:
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -94,12 +100,14 @@ def serve(
     if host == "0.0.0.0":
         print("Warning: server is accessible on all interfaces", flush=True)
     url = f"http://127.0.0.1:{5173 if dev else actual_port}/?token={token}"
+    if listening is not None:
+        url += "#listen=" + quote(listening, safe="")
     try:
         app = create_app(token, device, paths, launch_id=launch_id)
         if dev or no_browser:
             print(url, flush=True)
         else:
-            open_browser(url, launch_id)
+            open_browser(url, launch_id, page)
         uvicorn.run(app, host=host, port=actual_port, fd=listener.fileno())
     finally:
         listener.close()
@@ -198,6 +206,9 @@ def main() -> None:
         _install_skill(sys.argv[3:])
         return
     parser = argparse.ArgumentParser(prog="vsr")
+    listen = sys.argv[1:2] == ["listen"]
+    if listen:
+        os.environ.setdefault("VSR_HOME", str(home() / "listening"))
     config = load_config()
     if len(sys.argv) > 1 and sys.argv[1] == "serve":
         parser.add_argument("serve")
@@ -216,11 +227,44 @@ def main() -> None:
             [],
         )
         return
+    if listen:
+        parser.prog = "vsr listen"
+        parser.add_argument(
+            "path",
+            nargs="?",
+            type=Path,
+            help="Listening pack, comparison.toml or research workspace",
+        )
+        source = parser.parse_args(sys.argv[2:]).path
+        target = str(source.expanduser().resolve()) if source else ""
+        runtime = running()
+        if runtime:
+            url = f"http://127.0.0.1:{runtime['port']}/?token={runtime['token']}"
+            open_browser(url + "#listen=" + quote(target, safe=""), None)
+        else:
+            serve(
+                "127.0.0.1",
+                config["port"],
+                False,
+                False,
+                config["compute_device"],
+                [],
+                listening=target,
+            )
+        return
     parser.add_argument("--device", default=None)
-    parser.add_argument("paths", nargs="*")
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="Audio or tensor files, a listening scene directory, comparison.toml, "
+        "or a generated index.html / compare.html to open the player and first scene together",
+    )
     args = parser.parse_intermixed_args()
     device = args.device or config["compute_device"]
     paths = [Path(raw).expanduser().resolve() for raw in args.paths]
+    page = listening_page(paths)
+    if page is not None:
+        paths = [page.with_name("comparison.toml")]
     has_tensor = any(path.suffix.lower() in TENSOR_EXTENSIONS for path in paths)
     resolved = [str(path) for path in paths]
     runtime = running()
@@ -232,10 +276,21 @@ def main() -> None:
             launch_id = request(runtime, "open", {"paths": resolved}, launch="stage")["launch_id"]
         elif paths:
             request(runtime, "open", {"paths": resolved})
-        open_browser(f"http://127.0.0.1:{runtime['port']}/?token={runtime['token']}", launch_id)
+        open_browser(
+            f"http://127.0.0.1:{runtime['port']}/?token={runtime['token']}", launch_id, page
+        )
     else:
         launch_id = secrets.token_urlsafe(32) if has_tensor else None
-        serve("127.0.0.1", config["port"], False, False, device, resolved, launch_id=launch_id)
+        serve(
+            "127.0.0.1",
+            config["port"],
+            False,
+            False,
+            device,
+            resolved,
+            launch_id=launch_id,
+            page=page,
+        )
 
 
 if __name__ == "__main__":

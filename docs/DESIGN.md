@@ -82,6 +82,8 @@ CLI（入口 `vsr = vsr.cli:main`）：
 
 - macOS 可双击仓库根目录的 `VSR.command`，复用本地虚拟环境与构建产物。缺少环境时执行 `uv sync --frozen`，缺少前端或源码更新后执行 `npm run build`（首次使用以 `npm ci` 安装依赖）。
 - `vsr [paths...]`：若本机已有运行中的 server（`$VSR_HOME/runtime.json` 存在、pid 存活、`/api/ping` 可达），把 paths 交给它打开并打开浏览器；否则启动 server、打开浏览器、加载 paths。
+- `vsr listen [路径]` 直接打开对比试听。路径可为试听包目录、包内配置文件、试听目录、任务目录、agent_workspace 或项目根。macOS 下双击 `Listen.command` 进入同一模式。两种启动方式默认使用独立的 `~/.vsr/listening` 服务目录，显式 VSR_HOME 优先。浏览器按当前 origin 记住最近一次成功打开的目录。
+- 使用 `vsr 包目录/comparison.toml` 或 `vsr 场景目录` 可直接把首个或指定场景的全部条件载入工作台。对已有的本地生成页使用 `vsr 包目录/index.html` 或 `vsr 包目录/compare.html` 会分别打开原页面和首场景工作台。
 - `vsr serve [--host 127.0.0.1] [--port 8765] [--no-browser] [--dev]`。端口被占用时依次尝试后续 10 个端口。`--dev`：不打开浏览器，打印 Vite dev server 地址（带 token）。
 
 安全（不可省略）：
@@ -195,6 +197,10 @@ Session 与文件：
 - `GET /ping`
 - `GET /session` → lanes 元数据列表（不含数组）
 - `GET /fs/list?path=` → 目录项（name、is_dir、size、mtime），只列目录与支持的扩展名
+- `POST /listening/catalog {path}` 按配置更新时间从新到旧列出指定目录下的试听包。支持直接子目录、`listening/*`、`*/listening/*` 和 `agent_workspace/*/listening/*`。也可传单包或其 comparison.toml、manifest.json、index.html、compare.html。
+- `POST /listening/pack {path}` 读取包目录中的 comparison.toml 和 manifest.json，返回比较问题、条件、场景及来源。至少两个条件。按 conditions 顺序将唯一的 id 与每个场景的 tracks 或 files 匹配。旧清单的绝对路径只取文件名，在本地场景目录中定位。拒绝越界、symlink、重复文件与条件不匹配。
+- `POST /listening/scene {path, scene}` 按从零开始的序号读取当前场景的非空 mono 或 stereo PCM16 WAV，核对清单中提供的 SHA-256、采样率、声道、帧数和样本宽度。返回 framed PCM [C,N] 和峰值概览，附来源及采样率。`POST /listening/spectra` 参数相同，按需返回 framed u8 频谱和共用色标上限。读取错误返回 422，在试听区显示原因。
+- `POST /listening/edit {path, scene, indices}` 核对后一次性将当前条件或一对不同的条件加入工作台，返回新增 lanes。当前条件排第一并单独 Solo，保留原有轨道。试听来源只允许 Save As。
 - `POST /open {paths}` → 音频文件直接成为 lane；tensor 文件返回 `{needs_interpretation: true, path, tree}`（§10）
 
 `vsr [paths...]` 含 tensor 文件时，CLI 把以调用方工作目录解析得到的绝对路径交给同一 server，由本次打开的浏览器页接续解释流程。冷启动在 server 开始处理请求前登记路径，并在应用 lifespan 启动时安装过期回调。热启动用现有的鉴权 `POST /open {paths}` 加私有请求头 `X-VSR-Open-Launch: stage` 登记，返回 `{"launch_id": "<id>"}`。CLI 根据 runtime 发出的探测、设置和打开请求均直连本机回环地址，不经环境代理。每次调用使用由 `secrets.token_urlsafe(32)` 生成的独立一次性标识，格式为 43 个 URL-safe 字符。CLI 沿用 §4 的 token 启动地址，只在 URL fragment 附加 `#open=<id>`。前端初始化时用 `history.replaceState` 移除该 fragment，然后用带 Bearer token 的 `POST /open {"paths":[]}` 加 `X-VSR-Open-Launch: <id>` 领取。领取会在读取文件前原子移除登记项，成功后返回单 tensor 的既有解释响应，或对多路径返回 `{"lanes":[...],"interpretations":[...]}`。两数组各自保留参数顺序，`interpretations` 中每项沿用单 tensor 的 `{needs_interpretation: true, path, tree}` 结构。所有文件读取与检查成功后才发布音频 lanes，前端依次使用 §10 的解释对话框，当前项确认成功或取消后进入下一项。未领取的路径只存于 server 内存，最多保留 5 分钟且同时最多 64 项。登记的列表须由绝对路径组成，且至少含一项 §10 支持的 tensor 扩展名（忽略大小写）。非法登记、非空路径领取或非法头返回 422，未知、已领取（含领取后文件处理失败）或过期的标识返回 404，登记满额返回 429，均使用本节错误 body。私有流程的成功响应使用 `Cache-Control: no-store`。浏览器只在当前页面内存中持有领取所得的路径和 tensor tree。此请求头仅用于 CLI 与本应用页面的接续流程。不带该头的 `POST /open` 以及 `POST /upload` 沿用原有请求与响应。
@@ -290,6 +296,10 @@ Session 与文件：
 - 振幅按所选声道统计峰值、样本极值、DC、疑似削波（绝对值 ≥ 1）、有效 PCM 位数、整体 RMS 及逐窗最小、最大、平均 RMS（非重叠，包含尾窗）、动态范围与 RMS 直方图。RMS 参考为满幅方波或正弦（+3.0103 dB）。有效动态范围按非静音窗 P95 − P5 估计。零能量的电平与无定义量以 null 表示，界面显示「—」。
 - 相位表按窗口显示两声道归一化内积，静音时无读数。响度按 BS.1770 K 加权及 −70 LUFS / 相对 −10 LU 双门限积分，400 ms 瞬时、3 s 短时，100 ms 步长；LRA 按 EBU Tech 3342，绝对门限后相对 −20 LU，P95 − P10。窗口不足时不报告相应量。True peak 用四倍多相插值估算。多通道只按明确选择的声道对计算。
 - 诊断按连续削波样本、连续 10 ms 低 RMS 窗、相对邻域差分幅度异常的孤立脉冲列出候选；支持返回原时间轴定位，扫描不自动修改音频。
+
+### 8.8 试听概览与双声道频谱
+
+全段波形分成 min(N,1200) 个等时间区间，边界向下取整，各区间显示所有声道的绝对峰值。每个声道独立按 §8.1 计算居中的 STFT，周期 Hann，窗长与 FFT 点数均为 2^round(log₂(0.04 × sr))，帧移为窗长的 1/4。末尾补半个帧移的零以覆盖最后的时间格。DC 和 Nyquist 不作单边幅度翻倍。以同场景所有条件及声道的最大 dBFS 向上取到 10 的整数倍为 H，全静音取 0。显示索引为 floor(clip((dBFS − H + 80) × 255 / 80, 0, 255))，共用 magma 色图，缩放时保持原网格。
 
 ## 9. 前端
 
@@ -391,6 +401,14 @@ Human 的要求：UI 必须友好，交互可以直接照 Audition。
 工具栏提供截图入口；进入后在当前可见的 Lanes 绘图区域或 Frequency Analysis 绘图区域内拖出矩形，释放即确认并下载 PDF，Esc 取消，零面积拖动取消。截图框是独立状态，不改变播放、播放头、时间选区或 T-F 选框。可选范围为拖动起点所在绘图区域中当前可见的图表内容及其坐标轴、标签、colorbar 或图例，受该绘图区域、视口和各可见祖先的裁剪共同限制；拖动超出范围时截到可见边界，不滚动或纳入屏外内容。
 
 以确认时的可见物理像素为准，按画面层叠顺序组合当前绘制的波形、频谱、Frequency Analysis 的曲线、坐标轴、标签与所显示的图例、colorbar、选区、播放头及其他可见交互标注，并应用相同的滚动与容器裁剪；排除 dock 标签、面板控件、周围界面和截图手势框本身。WebGL 在其当前绘制缓冲仍可读取时复制到合成画布，再合成 Canvas2D 与可见文本 / 交互层，不发起 DSP 计算或数据请求，不使用屏幕捕获权限。以裁剪物理像素宽高作为栅格宽高，保持纵横比，不缩放或重排内容；单页 PDF 的页面尺寸以点为单位取同样数值，并以覆盖整页的单幅 JPEG 栅格编码。用浏览器原生画布、Blob 与下载能力生成 PDF，不增加后端路由、运行时依赖或用户音频写入。M2 的 mel 与 feature 图实现后复用同一导出路径。
+
+### 9.8 试听模式
+
+工具栏「试听」或 Files 双击 comparison.toml 打开独立的浅色页面。默认显示研究问题、场景列表、条件标签和短说明、全段波形、共用播放条。按 r 筛选场景，详情中查看模型、来源与录音格式。工作台的快捷键在此模式下停用。
+
+- 点击条件名切换试听，点击波形或频谱定位，拖动选段循环。空格暂停或继续，1–9 选条件，方向键上下切换场景、左右跳一秒，L 循环，M 静音，Esc 清除选区，? 查看快捷键。每次只播一个源，按真实声道与采样率创建 Web Audio 缓冲。
+- A/B 只显示两条，可用选择器替换或交换位置，按 A 或 B 切换。数字键选择组外条件时替换 B。展开频谱时按 L、R 或 Mono 显示当前条件或 A/B，时间和频率可分别缩放和平移，Shift 拖动平移。切换条件保留共同时间内的进度、选段与视窗，切换场景时保留条件选择并清空时间状态。
+- 「编辑当前音频」和「编辑 A/B」带入播放位置和时间选段。工作台保留可编辑的 label、说明 note 与独立的来源路径。返回试听时保留本轮场景和选段。
 
 ## 10. Tensor 载入与推送
 
@@ -770,4 +788,7 @@ D58（2026-11-27）：Compose 将仓库旁的 `data/` 只读挂载到容器 `/da
 D59（2026-11-27）：浏览器存储视为信任边界。`vsr-layout` 不是合法 JSON 或被 dockview 的 `fromJSON` 拒绝时丢弃，改建默认布局，并显示一条 notification 告知已重置；恢复的布局缺少面板时先补 Lanes（放在 Frequency Analysis 上方，没有时放在最左），再只以当时已存在的面板为参照补齐 Files、Properties、Settings、Display 与其余面板，补入的 inspector 面板不改变原有的活动标签。`vsr-recent` 不是 JSON 字符串数组时按空列表处理。WS 连接建立时刷新一次 `/session`，补上连接注册前广播的 lane 变化；页面存续期间 WS 关闭时显示常驻 notification，提示重新载入页面，不自动重连或重试。
 D60（2026-11-27）：Docker 镜像的最终阶段设置环境变量 `NUMBA_CPU_NAME=generic`，放在 `uv sync` 之后，以便复用依赖层缓存。在 Apple M4 上以 Colima 运行的 Linux VM 里，numba 按宿主 CPU 名编译的代码（未装 pyworld 时 f0 内置插件调用的 `librosa.pyin` / `librosa.yin`）会因 SIGILL（exit 132）终止整个 server；改为 generic 目标后可正常运行。这是部署镜像的运行环境，不属于 vsr 的选项，也不由 vsr 读取。
 D61（2026-11-27）：原子写入（显式保存的音频，以及 `vsr scan` 的 CSV / NPZ 输出）仍使用同目录临时文件 + `os.replace`。新文件的权限为 0o666 去掉 umask 后的默认值，不再是 mkstemp 的 0o600。覆盖已有文件时，在写完临时文件之后、替换之前套用原文件的权限位，因此覆盖保留原权限，只读的原文件也能照旧被覆盖。写入中途失败时原文件不受影响，临时文件会被删除。覆盖已有文件时临时文件先以 0o600 创建，写完后、os.replace 之前再套用原文件权限位，较严格的原权限在写入期间不对其他本地用户开放。
+D62（2026-12-24）：按 Human 的试听需求扩展 §4、§7 和 §9.2 的路径与轨名语义。vsr 单独接收 research-listening 或 listening-page 生成的 index.html / compare.html 时，在本机浏览器分别打开原页和工作台。CLI 与 POST /open 的单路径 comparison.toml 载入首场，场景目录载入指定场，均按 conditions 顺序整组加入顶部，保留已有轨道并仅 Solo 新场首轨。只读 comparison.toml 与 manifest.json，按场景和条件 ID 解析 tracks / files。绝对路径只取文件名，包内相对路径可按来源分目录并以场景目录结尾，拒绝路径越界、symlink 与重复映射。单独打开本地 WAV 时也匹配所属场景，匹配到的轨道用 label 初始化可编辑的 name，显示 listening_note（note）与来源提示，原始 source 与保存目标不变。未匹配的文件与浏览器上传沿用原名。两页的播放与选区独立。
 D63（2026-12-29）：按 Human 确认的范围扩展 §4、§7、§8、§9、§15，增加单文件频率分析、选区 EQ、相位、振幅、响度、诊断与自由擦除。计算由现有后端依赖完成，保留原文件显式保存要求，不增加 Remix 或音频交付流程。macOS 入口 VSR.command 在缺少项目环境或前端构建已过期时使用现有 uv 和 npm 工作流准备工作区，再调用 vsr。
+
+D64（2026-12-30）：按 Human 要求将 RA 试听整理为 VSR 的简洁模式，沿用本地试听包和独立离线页。§4、§7、§8.8、§9.8 定义入口、读取、试听与编辑。复用说明见仓库的 `skills/vsr-listening/SKILL.md`。

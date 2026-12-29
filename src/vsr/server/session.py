@@ -26,6 +26,7 @@ class Lane:
     solo: bool = False
     record_warnings: list[dict] = field(default_factory=list)
     rir_time_zero_calibrated: bool | None = None
+    listening_note: str | None = None
 
     frame_rate: float | None = None
     frame_t0: float = 0.0
@@ -66,6 +67,8 @@ class Lane:
             for key, value in vars(self).items()
             if key not in fields and not key.startswith("_")
         }
+        if self.listening_note is None:
+            del meta["listening_note"]
         if self.rir_time_zero_calibrated is None:
             del meta["rir_time_zero_calibrated"]
         if self.kind != "audio":

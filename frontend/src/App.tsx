@@ -5,8 +5,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { notifications } from '@mantine/notifications';
 import { Loader, Modal } from '@mantine/core';
-import { IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconPlayerRecord, IconRepeat, IconCursorText, IconArrowsMove, IconDots, IconEraser } from '@tabler/icons-react';
+import { IconHeadphones, IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconPlayerRecord, IconRepeat, IconCursorText, IconArrowsMove, IconDots, IconEraser } from '@tabler/icons-react';
 import { ApiError, analyze, analyzers, armRecording, audioDevices, body, calibrateRecording, editLane, json, mixdown, notifyApiFailure, request, saveLane, startRecording, stepHistory, stopRecording, token } from './api/client';
+import { Listening } from './listening/Listening';
 import { decodeFrame } from './api/frame';
 import type { FrameArray } from './api/frame';
 import { isSpectralLane, laneDuration } from './api/types';
@@ -249,6 +250,8 @@ function OverviewWave({ lane, start, end }: { lane: Lane; start: number; end: nu
 }
 
 export default function App() {
+  const [listenPath, setListenPath] = useState(() => new URLSearchParams(location.hash.slice(1)).get('listen'));
+  const [listening, setListening] = useState(listenPath !== null);
   const host = useRef<HTMLDivElement>(null);
   const dockRef = useRef<DockviewComponent | null>(null);
   const overviewDrag = useRef<{ x: number; view: Viewport; mode: 'move' | 'start' | 'end' } | null>(null);
@@ -273,7 +276,7 @@ export default function App() {
   const recordNotices = useRef(new Set<RecordState['notice']>());
   const [meter, setMeter] = useState<RecordMeter | null>(null);
   const [previews, setPreviews] = useState<Partial<Record<number, PreviewFrame[]>>>({});
-  const savedTakeLane = useRef<string | null>(null);
+  const pendingSelectionLane = useRef<string | null>(null);
   const operation = useRef(false);
   const recordingTransition = useRef(false);
   const [working, setWorking] = useState(false);
@@ -604,7 +607,18 @@ export default function App() {
     if ('needs_interpretation' in result) queueTensors([result], true);
     else if (file) remember(file);
   };
-  const open = async (file: string) => acceptOpen(await json<OpenResult>('/open', body({ paths: [file] })), file);
+  function openListening(source?: string) {
+    if (recording || working) return;
+    playback.current?.stop();
+    setPlaying(false);
+    setMenu(null);
+    setListenPath(old => source ?? old ?? '');
+    setListening(true);
+  }
+  const open = async (file: string) => {
+    if (file.endsWith('/comparison.toml')) return openListening(file);
+    acceptOpen(await json<OpenResult>('/open', body({ paths: [file] })), file);
+  };
   const openDataset = () => {
     const dock = dockRef.current;
     if (!dock) return;
@@ -724,7 +738,7 @@ export default function App() {
     const { lanes: recorded } = await stopRecording();
     setPreviews({});
     setLanes(old => [...old.map(lane => recorded.find(next => next.id === lane.id) ?? lane), ...recorded.filter(lane => !old.some(existing => existing.id === lane.id))]);
-    savedTakeLane.current = recorded[0].id;
+    pendingSelectionLane.current = recorded[0].id;
     const warnings = recorded.flatMap(lane => lane.record_warnings.map(warning => `${lane.name} · ${warning.time_s.toFixed(3)} s · ${warningLabels[warning.type]}`));
     if (warnings.length) notifications.show({ title: 'Recording warnings', message: warnings.join('\n'), color: 'yellow', autoClose: false });
   });
@@ -749,11 +763,11 @@ export default function App() {
     });
   };
   useLayoutEffect(() => {
-    const id = savedTakeLane.current;
+    const id = pendingSelectionLane.current;
     if (id === null) return;
     const recorded = views.find(item => item.laneId === id);
     if (!recorded) return;
-    savedTakeLane.current = null;
+    pendingSelectionLane.current = null;
     setSelected(id);
     setSelectedView(recorded.id);
     plotHost.current?.querySelector(`[data-view-id="${CSS.escape(recorded.id)}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -820,7 +834,7 @@ export default function App() {
   const startSave = (lane: Lane, as = false) => {
     const ordinary = /^(?:[\\/]|[a-z]:[\\/]).*\.(wav|flac)$/i.test(lane.source);
     const unique = audioLanes.filter(item => item.source === lane.source).length === 1;
-    setSaveDialog({ lane, as: as || !ordinary || !unique });
+    setSaveDialog({ lane, as: as || lane.listening_note !== undefined || !ordinary || !unique });
   };
   const save = (lane: Lane, subtype: SaveSubtype, destination?: string) => perform(async () => {
     try {
@@ -899,8 +913,9 @@ export default function App() {
   }, [menu]);
   useLayoutEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (listening) return;
       if (event.key === 'Escape') dismissMenu();
-      if (tensorIntakes.length || editDialog || saveDialog || mixdownDialog || shortcutHelp || exporting || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+      if (tensorIntakes.length || editDialog || saveDialog || mixdownDialog || shortcutHelp || exporting || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return;
       const key = event.key.toLowerCase();
       if (event.metaKey || event.ctrlKey) {
         if (key === 'z') { event.preventDefault(); step(event.shiftKey ? 'redo' : 'undo'); }
@@ -1010,7 +1025,7 @@ export default function App() {
       if (activeAudio) setChannels(old => ({ ...old, [activeAudio.id]: channel }));
     }} active={rirVisible} devices={devices} disabled={working || recording} perform={perform}
       selectMeasuredLane={lane => {
-        savedTakeLane.current = lane.id;
+        pendingSelectionLane.current = lane.id;
         setLanes(old => old.some(item => item.id === lane.id) ? old : [...old, lane]);
       }} />,
     analyzers: <Analyzers lane={analyzerLane} catalog={catalog} channel={analyzerChannel} selection={analyzerInterval}
@@ -1113,15 +1128,24 @@ export default function App() {
         const reading = unit === 'value' ? Number(value.toPrecision(9)) : value.toFixed(1);
         setHover(`${lane.name} · ${projectTime.toFixed(3)} s · ${Math.round((projectTime - lane.offset) * spectrum.lane.sr)} samples · ${frequency} · ≈${reading} ${unit}`);
       };
+      const note = audio?.listening_note;
       const fillLane = audio && views.length === 1 && config.height === 160;
-      return <div className={`lane ${config.id === selectedView ? 'selected-view' : ''}`} key={config.id} style={{ height: fillLane ? 'max(160px, 100%)' : config.height + (overlays.length ? 27 : 0) }}
+      return <div className={`lane ${config.id === selectedView ? 'selected-view' : ''}`} key={config.id} style={{ height: fillLane ? 'max(160px, 100%)' : config.height + (overlays.length ? 27 : 0) + (note ? 36 : 0) }}
         data-view-id={config.id} data-lane-id={lane.id} onPointerDown={selectView} onFocus={selectView}>
         <div className="lane-header" onContextMenu={event => {
           if (!audio) return;
           event.preventDefault(); event.stopPropagation(); openLaneMenu(event.clientX, event.clientY);
         }}>
-          <div className="lane-name">{audio?.dirty && <span title="Unsaved changes" aria-label="Unsaved changes">•</span>}<input aria-label="Lane name" defaultValue={lane.name} key={lane.name} onBlur={event => patch(lane.id, { name: event.target.value })} />{lane.stale && <span className="analyzer-stale" title="Re-run the analyzer to refresh this result">Stale</span>}</div>
-          <div>{isSpectralLane(lane) ? `${lane.sr} Hz · ${lane.kind === 'audio' ? `${lane.channels} ch` : `${lane.rows} rows`}`
+          <div className="lane-name">
+            {audio?.dirty && <span title="Unsaved changes" aria-label="Unsaved changes">•</span>}
+            {note ? <textarea className="listening-name" rows={1} aria-label="Lane name" title={lane.source}
+              defaultValue={lane.name} key={lane.name}
+              onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); } }}
+              onBlur={event => patch(lane.id, { name: event.target.value.replace(/[\r\n]+/g, ' ') })} />
+              : <input aria-label="Lane name" title={lane.source} defaultValue={lane.name} key={lane.name} onBlur={event => patch(lane.id, { name: event.target.value })} />}
+            {lane.stale && <span className="analyzer-stale" title="Re-run the analyzer to refresh this result">Stale</span>}
+          </div>
+          <div>{note && <div className="listening-note" title={note}>{note}</div>}{isSpectralLane(lane) ? `${lane.sr} Hz · ${lane.kind === 'audio' ? `${lane.channels} ch` : `${lane.rows} rows`}`
             : lane.kind === 'curve' ? `${lane.curves} curves · ${lane.points} points` : 'Events'} · {laneDuration(lane).toFixed(2)} s</div>
           <div className="lane-actions">
             {audio && <><button title="Mute" className={audio.mute ? 'active' : ''} onClick={() => patch(lane.id, { mute: !audio.mute })}>M</button>
@@ -1220,12 +1244,14 @@ export default function App() {
       <div className="colorbar-gutter" />
     </div>)}</div></div>,
   };
-  return <><header><strong>vsr</strong><div className="toolbar-group"><button title="Play / pause" disabled={!audioLanes.length || recording} onClick={togglePlay}>{playing ? <><IconPlayerPause size={14} />Pause</> : <><IconPlayerPlay size={14} />Play</>}</button><button title="Stop" disabled={recording && working} onClick={() => { if (recording) { stopTake(); return; } playback.current?.stop(tfSelection?.t0 ?? (selection ? selection[0] : 0)); setPlayhead(tfSelection?.t0 ?? (selection ? selection[0] : 0)); setPlaying(false); }}><IconPlayerStop size={14} />Stop</button><button title="Loop (L)" className={loop ? "active" : ""} aria-pressed={loop} onClick={() => setLoop(value => !value)}><IconRepeat size={14} />Loop</button><button className="record-transport" aria-pressed={recording} title={recording ? 'Stop recording' : 'Start recording'}
+  return <><header inert={listening}><strong>vsr</strong><div className="toolbar-group">
+      <button title="Research listening" disabled={recording || working} onClick={() => openListening()}><IconHeadphones size={14} />试听</button>
+      <button title="Play / pause" disabled={!audioLanes.length || recording} onClick={togglePlay}>{playing ? <><IconPlayerPause size={14} />Pause</> : <><IconPlayerPlay size={14} />Play</>}</button><button title="Stop" disabled={recording && working} onClick={() => { if (recording) { stopTake(); return; } playback.current?.stop(tfSelection?.t0 ?? (selection ? selection[0] : 0)); setPlayhead(tfSelection?.t0 ?? (selection ? selection[0] : 0)); setPlaying(false); }}><IconPlayerStop size={14} />Stop</button><button title="Loop (L)" className={loop ? "active" : ""} aria-pressed={loop} onClick={() => setLoop(value => !value)}><IconRepeat size={14} />Loop</button><button className="record-transport" aria-pressed={recording} title={recording ? 'Stop recording' : 'Start recording'}
       disabled={working || (!recording && !canRecord)} onClick={toggleRecord}><IconPlayerRecord size={14} />{recording ? 'Stop Rec' : 'Record'}</button></div><div className="toolbar-group"><button title="Export visible area to PDF" aria-label="Export visible area to PDF" aria-pressed={exporting} onClick={() => { if (exporting) finishExport(); else { exportRef.current = true; if (hoverFrame.current !== null) { cancelAnimationFrame(hoverFrame.current); hoverFrame.current = null; } setExporting(true); } }}>PDF</button><button title="Time selection (T)" className={tool === 'time' ? 'active' : ''} aria-pressed={tool === 'time'} onClick={() => setTool('time')}><IconCursorText size={14} />T</button><button title="Time-frequency selection (E)" className={tool === 'frequency' ? 'active' : ''} aria-pressed={tool === 'frequency'} onClick={() => setTool('frequency')}>E</button><button title="Spectral eraser (B)" aria-pressed={tool === 'brush'} className={tool === 'brush' ? 'active' : ''} onClick={chooseBrush}><IconEraser size={14} />B</button>
       {tool === 'brush' && <label title="Eraser diameter"><input aria-label="Eraser diameter" type="range" min={4} max={100} value={brushSize} onChange={e => setBrushSize(Number(e.target.value))} />{brushSize}px</label>}
       <button title="Move lane (V)" className={tool === 'move' ? 'active' : ''} aria-pressed={tool === 'move'} onClick={() => setTool('move')}><IconArrowsMove size={14} />V</button><button title="Mixdown" disabled={!audioLanes.length || working} onClick={openMixdown}>Mixdown</button></div><div className={`toolbar-group measurements ${showFrequencyMeasurements ? "tf-measurements" : ""}`}><span>Playhead {formatTime(playhead)}</span>{(['Start', 'End', 'Duration'] as const).map((label, i) => <label key={label}>{label} <TimeInput label={label} value={tfSelection ? (i === 2 ? tfSelection.t1 - tfSelection.t0 : i === 0 ? tfSelection.t0 : tfSelection.t1) : selection ? (i === 2 ? selection[1] - selection[0] : selection[i]) : 0} onChange={n => { if (tfSelection) { const fixed = i === 0 ? tfSelection.t1 : tfSelection.t0; const moving = i === 2 ? fixed + n : n; const t0 = Math.min(fixed, moving); const t1 = Math.max(fixed, moving); setTfSelection({ ...tfSelection, t0, t1 }); return i === 2 ? t1 - t0 : i === 0 ? t0 : t1; } const current = selection ?? [0, 0]; const fixed = i === 0 ? current[1] : current[0]; const moving = i === 2 ? fixed + n : n; const next: [number, number] = [Math.min(fixed, moving), Math.max(fixed, moving)]; setSelection(next); return i === 2 ? next[1] - next[0] : next[i]; }} /></label>)}{showFrequencyMeasurements && (['Low Hz', 'High Hz'] as const).map((label, i) => tfSelection ?
       <label className="frequency-measurement" key={label}>{label} <TimeInput label={label} value={i === 0 ? tfSelection.f_lo : tfSelection.f_hi} onChange={n => { const source = audioLanes.find(lane => lane.id === tfSelection.laneId); const bounded = Math.max(0, Math.min(source ? source.sr / 2 : n, n)); const next = i === 0 ? (bounded < tfSelection.f_hi ? { ...tfSelection, f_lo: bounded } : tfSelection) : (bounded > tfSelection.f_lo ? { ...tfSelection, f_hi: bounded } : tfSelection); setTfSelection(next); return i === 0 ? next.f_lo : next.f_hi; }} /></label>
-      : <div className="frequency-measurement" key={label} aria-hidden="true" />)}</div>{takeState !== 'idle' && meter && <InputMeter meter={meter} />}</header><div ref={host} className="dock" />{Object.entries(targets).map(([id, element]) => createPortal(panels[id], element, id))}{currentTensor && <TensorInterpretation key={currentTensor.id} tensor={currentTensor.tensor} close={closeTensor} opened={file => { if (currentTensor.remember) remember(file); closeTensor(); }} />}{exporting && <ExportSelection finish={finishExport} />}
+      : <div className="frequency-measurement" key={label} aria-hidden="true" />)}</div>{takeState !== 'idle' && meter && <InputMeter meter={meter} />}</header><div ref={host} className="dock" inert={listening} />{Object.entries(targets).map(([id, element]) => createPortal(panels[id], element, id))}{currentTensor && <TensorInterpretation key={currentTensor.id} tensor={currentTensor.tensor} close={closeTensor} opened={file => { if (currentTensor.remember) remember(file); closeTensor(); }} />}{exporting && <ExportSelection finish={finishExport} />}
     {menu && menu.kind !== 'frequency' && createPortal(renderMenu(menu), document.body)}
     {editDialog && <Modal opened onClose={() => setEditDialog(null)} title={editFields[editDialog.op].title}>
       <form className="edit-form" onSubmit={event => {
@@ -1272,5 +1298,18 @@ export default function App() {
       ].map(([shortcut, description]) => <div key={shortcut}><dt>{shortcut}</dt><dd>{description}</dd></div>)}</dl>
     </Modal>}
     {busy && <div className="edit-progress" role="status"><Loader size="xs" /> Working…</div>}
+    {listenPath !== null && <Listening key={listenPath} initial={listenPath} visible={listening}
+      close={() => setListening(false)} busy={working || recording}
+      edit={(spec, at, interval, repeat) => perform(async () => {
+        const { lanes: imported } = await json<{ lanes: Lane[] }>('/listening/edit', body(spec));
+        const first = imported[0].id;
+        pendingSelectionLane.current = first;
+        setSelection(interval); setTimeGroup([first]); setTfSelection(null);
+        setPlayhead(at); setLoop(repeat); setTool('time');
+        setView(fit(0, Math.max(...imported.map(laneDuration)), widthRef.current));
+        dockRef.current?.api.getPanel('lanes')?.api.setActive();
+        setListening(false);
+        await refresh();
+      })} />}
     <footer>{hover || `${active?.name ?? ''} ${playhead.toFixed(3)} s`}</footer></>;
 }

@@ -142,6 +142,7 @@ def save_target(lane: Lane, lanes: list[Lane], path: str | None) -> Path:
         return target
     if (
         source is None
+        or lane.listening_note is not None
         or source.suffix.lower() not in SAVE_FORMATS
         or any(other.id != lane.id and source_path(other) == source for other in lanes)
     ):

@@ -1,0 +1,4 @@
+interface:
+  display_name: "VSR Listening"
+  short_description: "Open and prepare scene-based audio comparisons in VSR"
+  default_prompt: "Use $vsr-listening to prepare or open a local comparison pack in VSR."

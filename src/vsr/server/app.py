@@ -35,6 +35,7 @@ from vsr.dsp.spectrum import NoEligibleFrames, spectrum
 from vsr.dsp.waveform import waveform
 from vsr.frame import decode_frame, encode_frame
 from vsr.io.audio import AUDIO_EXTENSIONS, read_audio
+from vsr.io.listening import Condition, scene_tracks
 from vsr.io.tensors import (
     TENSOR_EXTENSIONS,
     Interpretation,
@@ -51,6 +52,7 @@ from vsr.server.routes_analysis import EqPreview, check_bands, register_analysis
 from vsr.server.routes_analyzers import register_analyzers
 from vsr.server.routes_datasets import register_datasets
 from vsr.server.routes_edit import register_edit
+from vsr.server.routes_listening import register_listening
 from vsr.server.routes_record import register_record
 from vsr.server.routes_rir import register_rir
 from vsr.server.routes_spectrogram import register_spectrogram
@@ -130,14 +132,28 @@ class SpectrumRequest(BaseModel):
         return self
 
 
-def audio_lane(path: Path, upload_name: str | None = None) -> Lane:
+def audio_lane(
+    path: Path, upload_name: str | None = None, condition: Condition | None = None
+) -> Lane:
+    if condition is None and upload_name is None and path.suffix.lower() == ".wav":
+        condition = scene_tracks(path.parent).get(path)
     data, sr = read_audio(path)
     return Lane(
-        name=upload_name or path.name,
+        name=condition.label if condition else upload_name or path.name,
+        listening_note=condition.note if condition else None,
         source=f"upload:{upload_name}" if upload_name else str(path),
         data=data,
         sr=sr,
     )
+
+
+def scene_lanes(path: Path) -> list[Lane]:
+    tracks = scene_tracks(path)
+    if not tracks:
+        raise ValueError(f"No listening scene for {path.name}")
+    lanes = [audio_lane(file, condition=item) for file, item in tracks.items()]
+    lanes[0].solo = True
+    return lanes
 
 
 def create_app(
@@ -191,9 +207,12 @@ def create_app(
     else:
         for raw in paths or []:
             path = Path(raw).expanduser().resolve()
-            if path.suffix.lower() not in AUDIO_EXTENSIONS:
+            if len(paths) == 1 and (path.name == "comparison.toml" or path.is_dir()):
+                session.lanes.extend(scene_lanes(path))
+            elif path.suffix.lower() not in AUDIO_EXTENSIONS:
                 raise ValueError(f"Unsupported audio file: {path.name}")
-            session.lanes.append(audio_lane(path))
+            else:
+                session.lanes.append(audio_lane(path))
     connections = Connections()
     app.state.settings = select_device(device)
     api._device = app.state.settings["compute_device"]
@@ -331,7 +350,11 @@ def create_app(
         for item in sorted(directory.iterdir()):
             # is_dir/is_file are False for a dangling symlink, which stat() would fail on.
             if item.is_dir() or (
-                item.is_file() and item.suffix.lower() in AUDIO_EXTENSIONS | TENSOR_EXTENSIONS
+                item.is_file()
+                and (
+                    item.suffix.lower() in AUDIO_EXTENSIONS | TENSOR_EXTENSIONS
+                    or item.name == "comparison.toml"
+                )
             ):
                 stat = item.stat()
                 items.append(
@@ -364,6 +387,18 @@ def create_app(
             path = Path(body.paths[0]).expanduser().resolve()
             if path.suffix.lower() in TENSOR_EXTENSIONS:
                 return inspect_tensor(path)
+            if path.name == "comparison.toml" or path.is_dir():
+                try:
+                    lanes = scene_lanes(path)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                with session.lock:
+                    for previous in session.lanes:
+                        previous.solo = False
+                    session.lanes[:0] = lanes
+                    metadata = [lane.metadata() for lane in lanes]
+                await connections.broadcast()
+                return {"lanes": metadata}
         return await open_paths(body.paths)
 
     @app.post("/api/open_tensor")
@@ -680,6 +715,7 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    register_listening(app, session, _heavy_compute, connections)
     register_analysis(app, session, find_audio, _heavy_compute)
     register_analyzers(app, session, find, connections, _heavy_compute, analyzers)
     register_edit(app, session, find_audio, _heavy_compute, connections)

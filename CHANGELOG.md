@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- macOS 双击 `Listen.command` 或在工作台点「试听」。粘贴含 `comparison.toml` 和 `manifest.json` 的包目录，也可以直接粘贴项目根目录浏览多个包。命令行可用 `./Listen.command "$project"` 或 `vsr listen "$pack"`。
+- 单击条件切换声音，拖动波形选段循环。开启 A/B 后按 A、B 键对比同一段，点「频谱」同步查看两个条件各自的左右声道。「编辑 A/B」把选段带到工作台，编辑结果另存。已有离线页可继续独立使用。准备新包见 [vsr-listening](skills/vsr-listening/SKILL.md)。
+
 - macOS 双击 `VSR.command` 启动，拖入音频后按 `0` 查看全段。单条音频默认铺满绘图区。
 - 按 `E` 在频谱上框选，Space 试听、拖动增益条调整 ±24 dB、Delete 擦除。按 `B` 沿干扰声涂抹，可调笔径。每笔可单独撤销，只有显式保存才写入源文件。
 - 点选框上的 EQ，按选框预设中心频率和 Q。在 Selection EQ 拖动控制点，切换 Original 和 Preview EQ 试听。Apply EQ 在所选时间和声道内应用滤波器，频率范围由曲线决定。

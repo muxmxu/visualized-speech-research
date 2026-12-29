@@ -7,6 +7,7 @@ export interface Lane extends LaneMetadata {
   kind: 'audio'; sr: number; channels: number; samples: number; dirty: boolean;
   record_warnings: RecordingWarning[];
   rir_time_zero_calibrated?: boolean;
+  listening_note?: string;
 }
 
 export type MelSettings = { n_mels: number; fmin: number; fmax: number; htk: boolean };

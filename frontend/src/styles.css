@@ -176,6 +176,13 @@ header .tf-measurements { flex-wrap:wrap; min-width:0; max-width:100%; }
 .lane-name { display:flex; align-items:center; gap:4px; }
 .lane-name input { flex:1; width:100%; font-weight:600; padding:0 5px; }
 .lane-name span { color:var(--accent); }
+.lane-name .listening-name {
+  field-sizing:content; resize:none; min-width:0; width:100%; min-height:24px; max-height:38px;
+  padding:3px 5px; font:inherit; line-height:15px; font-weight:600; color:var(--text);
+  background:var(--panel-2); border:1px solid var(--border); border-radius:3px;
+}
+.listening-name:focus-visible { outline:2px solid var(--accent); }
+.listening-note { width:129px; overflow:hidden; text-overflow:ellipsis; font-size:11px; line-height:16px; color:#b4c5d1; margin-bottom:2px; }
 .lane-actions { gap:1px; }
 .lane-actions button { display:grid; place-items:center; padding:0; min-width:15px; }
 .time-toolbar, .tf-toolbar { display:flex; align-items:center; width:max-content; background:var(--panel); }
