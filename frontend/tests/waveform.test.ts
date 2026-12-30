@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Viewport } from '../src/state/viewport';
-import { drawWaveform, waveformUpdates } from '../src/render/waveform';
+import { drawWaveform, impulseLevel, waveformUpdates } from '../src/render/waveform';
 
 describe('waveform display', () => {
   it('draws sample points only when samples are at least six pixels apart', () => {
@@ -13,6 +13,45 @@ describe('waveform display', () => {
     drawWaveform(ctx, frame, { first_sample: 0 }, { t0: 0, secondsPerPx: 1 / 50 }, 100, 100, 10, 0);
     expect(arc).not.toHaveBeenCalled();
   });
+});
+
+it('maps both channels to the same dB reference and leaves silence at the floor', () => {
+  expect(impulseLevel(0, 0)).toBe(-Infinity);
+  expect(impulseLevel(-0.05, 0.5)).toBeCloseTo(-20, 6);
+  const fillRect = vi.fn<(x: number, y: number, width: number, height: number) => void>();
+  const ctx = { fillRect } as unknown as CanvasRenderingContext2D;
+  const frame = { dtype: 'f32' as const, shape: [2, 2], data: new Float32Array([0.5, 0, -0.005, 0]) };
+  drawWaveform(ctx, frame, { first_sample: 0 }, { t0: 0, secondsPerPx: 1 / 8 }, 100, 200, 8, 0, true, 0.5);
+  const bars = fillRect.mock.calls.filter(([, , width]) => width === 1);
+  expect(bars).toHaveLength(2);
+  expect(bars[0][1]).toBeCloseTo(5, 5);
+  expect(bars[1][1]).toBeCloseTo(150, 5);
+});
+
+it('draws raw samples as stems that start on the zero line, with a dot on each when they are at least six pixels apart', () => {
+  const moveTo = vi.fn<(x: number, y: number) => void>();
+  const lineTo = vi.fn<(x: number, y: number) => void>();
+  const arc = vi.fn<(x: number, y: number, radius: number, start: number, end: number) => void>();
+  const fillRect = vi.fn<(x: number, y: number, width: number, height: number) => void>();
+  const ctx = { beginPath: vi.fn(), moveTo, lineTo, stroke: vi.fn(), arc, fill: vi.fn(), fillRect } as unknown as CanvasRenderingContext2D;
+  const frame = { dtype: 'f32' as const, shape: [1, 3], data: new Float32Array([0.5, 0, -0.25]) };
+  // 8 samples per second at 1/64 s per pixel is 8 px per sample; in a 100 px plot the zero line is at 50 and a unit is 45 px.
+  drawWaveform(ctx, frame, { first_sample: 0 }, { t0: 0, secondsPerPx: 1 / 64 }, 100, 100, 8, 0, true);
+  expect(moveTo.mock.calls).toEqual([[0, 50], [8, 50], [16, 50]]);
+  expect(lineTo.mock.calls).toEqual([[0, 27.5], [8, 50], [16, 61.25]]);
+  expect(arc.mock.calls.map(([x, y]) => [x, y])).toEqual([[0, 27.5], [8, 50], [16, 61.25]]);
+  expect(fillRect).toHaveBeenCalledWith(0, 50, 100, 1);
+});
+
+it('draws pooled columns from the zero line to their extremes', () => {
+  const fillRect = vi.fn<(x: number, y: number, width: number, height: number) => void>();
+  const ctx = { fillRect } as unknown as CanvasRenderingContext2D;
+  // Two columns of min, max and rms: the first above the zero line, the second below it.
+  const frame = { dtype: 'f32' as const, shape: [1, 3, 2], data: new Float32Array([0.25, -0.5, 0.75, -0.25, 0.5, 0.375]) };
+  drawWaveform(ctx, frame, { t0: 0, t1: 2 }, { t0: 0, secondsPerPx: 0.1 }, 100, 100, 10, 0, true);
+  // The zero line spans the plot; every other rectangle is a column, as its top and bottom edge.
+  const columns = fillRect.mock.calls.filter(([, , width]) => width < 100).map(([, y, , height]) => [y, y + height]);
+  expect(columns).toEqual([[16.25, 50], [50, 72.5]]);
 });
 
 it('redraws cached data immediately and requests after a quiet 60 ms', async () => {

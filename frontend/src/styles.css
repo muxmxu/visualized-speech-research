@@ -67,10 +67,32 @@ header input { width:var(--time-input-width); font-variant-numeric:tabular-nums;
 .spectral-surface { flex:1; min-height:0; background:#171d1b; }
 .wave > .selection, .wave > div[style*="ffd166"] { z-index:3; }
 .view-modes { display:flex; gap:3px; }
-.view-modes button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
+.view-modes button[aria-pressed="true"], .impulse-scales button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
+.impulse-scales { display:flex; gap:3px; }
+.impulse-lane { container:impulse / inline-size; --impulse-head:24px; }
+.impulse-lane .waveform-part { padding-top:var(--impulse-head); }
+.impulse-lane .amplitude-labels { margin-top:var(--impulse-head); }
+.impulse-reading { position:absolute; inset:0 0 auto; display:flex; align-items:center; gap:18px; height:var(--impulse-head); padding:0 6px; pointer-events:none; background:var(--strip); font-size:11px; color:var(--text); white-space:nowrap; }
+.impulse-reading span:first-child { color:var(--axis-text); }
+.impulse-reading b { font-weight:500; color:var(--playhead); }
+@container impulse (width < 870px) {
+  .wave, .frequency-axis { --impulse-head:52px; }
+  .impulse-reading { flex-direction:column; align-items:flex-start; justify-content:center; gap:1px; }
+}
 .wave .playhead { z-index:3; }
 .frequency-axis { position:relative; width:40px; flex:none; cursor:ns-resize; background:var(--bg); color:var(--axis-text); }
 .axis-labels { position:absolute; right:4px; bottom:0; display:flex; flex-direction:column; justify-content:space-between; text-align:right; font-size:10px; }
+.amplitude-labels { display:flex; flex-direction:column; cursor:default; font-size:10px; line-height:12px; }
+.amplitude-labels > div { position:relative; flex:1; container-type:size; }
+/* drawWaveform maps ±1 to 45% above and below each channel's midpoint. */
+.amplitude-labels span { position:absolute; right:4px; top:50%; transform:translateY(-50%); }
+.amplitude-labels span:first-child { top:max(6px, 5%); }
+.amplitude-labels span:last-child { top:min(100% - 6px, 95%); }
+.impulse-levels span:nth-child(2) { top:27.5%; }
+.impulse-levels span:nth-child(4) { top:72.5%; }
+@container (height < 70px) { .impulse-levels span:nth-child(even) { display:none; } }
+@container (height < 40px) { .amplitude-labels span:nth-child(2) { display:none; } }
+@container (height < 24px) { .amplitude-labels span { display:none; } }
 .colorbar-gutter { width:20px; flex:none; background:var(--bg); position:relative; }
 .colorbar { position:absolute; left:3px; right:8px; bottom:1px; background:linear-gradient(to top,#000,#0b0b3b 15%,#4b1f8f 35%,#b0217f 55%,#f25c1f 75%,#ffd23f 90%,#fffbe6); }
 .row-resizer { position:absolute; z-index:4; bottom:-3px; left:0; right:0; height:6px; cursor:ns-resize; }
@@ -379,7 +401,14 @@ header .tf-measurements { flex-wrap:wrap; min-width:0; max-width:100%; }
 .rir-marker.direct { background:var(--accent); color:var(--accent); }
 .rir-marker span { position:absolute; top:2px; left:2px; padding:1px 3px; background:var(--bg); white-space:nowrap; font-size:10px; }
 .rir-marker.align-end span { left:auto; right:2px; }
-.rir-delay-axis { grid-column:2; display:flex; justify-content:space-between; margin-top:3px; color:var(--text-dim); }
+.rir-axis-grid .impulse-axis { grid-column:2; margin:0 1px; }
+.impulse-axis { position:relative; height:36px; overflow:hidden; background:var(--strip); color:var(--axis-text); font:11px/14px ui-monospace,monospace; user-select:none; }
+.impulse-axis > div { position:absolute; top:0; height:5px; width:1px; background:currentColor; }
+.impulse-axis > div > div { position:absolute; top:5px; text-align:center; white-space:nowrap; }
+.impulse-axis span { display:block; }
+.impulse-axis span:first-child { color:var(--text); }
+.impulse-axis .at-sample, .impulse-axis .at-sample span { color:var(--playhead); }
+.wave .impulse-axis { cursor:crosshair; z-index:4; }
 .rir-arrival-caption { display:flex; justify-content:space-between; margin-top:3px; color:var(--text-dim); }
 .rir-arrival-tools button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
 .rir-inline-status { display:flex; align-items:center; gap:5px; margin:4px 0; color:var(--text-dim); }

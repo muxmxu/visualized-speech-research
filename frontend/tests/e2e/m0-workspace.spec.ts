@@ -242,3 +242,39 @@ test('time navigation stops at zero and at the full recording', async ({page, se
   await page.keyboard.press('0');
   await expect.poll(range).toEqual([0, 0.875]);
 });
+
+test('the axis beside a waveform shows amplitude, beside a spectrogram frequency, and beside both each in its own region', async ({ page, server }) => {
+  await openTone(page, server);
+  const modes = page.locator('.lane .view-modes');
+  const mode = (name: string) => modes.getByRole('button', { name, exact: true });
+  const amplitude = page.getByLabel('Amplitude axis');
+  const frequency = page.locator('.lane .frequency-axis .axis-labels');
+  for (const name of ['W', 'I']) {
+    await mode(name).click();
+    if (name === 'I') {
+      await expect(page.locator('.impulse-levels span')).toHaveText(['0 dB', '−20', '−40', '−60', '−80']);
+      await page.getByRole('button', { name: 'h[τ]', exact: true }).click();
+    }
+    await expect(page.locator('.lane .spectral-stack, .lane .colorbar')).toHaveCount(0);
+    await expect(frequency).toHaveCount(0);
+    await expect(amplitude.locator('span')).toHaveText(['+1', '0', '−1']);
+  }
+  await mode('S').click();
+  await expect(amplitude).toHaveCount(0);
+  await expect(frequency).toHaveCount(1);
+
+  // W+S: the amplitude labels stand beside the waveform and the frequency labels beside the spectrogram.
+  await mode('W+S').click();
+  await expect(amplitude.locator('span')).toHaveText(['+1', '0', '−1']);
+  await expect(frequency).toHaveCount(1);
+  for (const [axis, plot] of [[amplitude, page.getByLabel('Waveform tone.wav')], [frequency, page.getByLabel('Spectrogram tone.wav')]]) {
+    const [axisBox, plotBox] = await Promise.all([axis.boundingBox(), plot.boundingBox()]);
+    if (!axisBox || !plotBox) throw new Error('an axis or its plot is not visible');
+    expect(Math.abs(axisBox.y - plotBox.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(axisBox.y + axisBox.height - (plotBox.y + plotBox.height))).toBeLessThanOrEqual(1);
+  }
+
+  await expect(modes.getByRole('button')).toHaveText(['W', 'I', 'S', 'W+S']);
+  expect(await modes.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('title'))))
+    .toEqual(['Waveform', 'Impulse (stems)', 'Spectrogram', 'Waveform + spectrogram']);
+});

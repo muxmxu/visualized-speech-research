@@ -6,6 +6,7 @@ import { decodeFrame } from '../api/frame';
 import type { FrameArray } from '../api/frame';
 import type { Lane } from '../api/types';
 import { pan, zoom } from '../state/viewport';
+import { ImpulseAxis } from '../lanes/ImpulseAxis';
 
 interface Arrival { sample: number; value: number }
 interface Wave { data: Float32Array; columns: number; first: number | undefined; t0: number; t1: number }
@@ -127,8 +128,9 @@ export function RirArrival({ lane, channel, onset, active }: { lane: Lane; chann
       ctx.scale(dpr, dpr);
       const xAt = (time: number) => (time - start) / span * pixels;
       const yAt = (value: number) => (0.5 - value / (2.2 * limit)) * height;
+      const zero = yAt(0);
       ctx.fillStyle = '#59636f';
-      ctx.fillRect(0, yAt(0), pixels, 1);
+      ctx.fillRect(0, zero, pixels, 1);
       if (!wave) return;
       ctx.strokeStyle = '#3ddc97';
       ctx.fillStyle = '#3ddc97';
@@ -137,16 +139,17 @@ export function RirArrival({ lane, channel, onset, active }: { lane: Lane; chann
         ctx.beginPath();
         for (let i = 0; i < wave.columns; i++) {
           const x = xAt((wave.first + i) / sr), y = yAt(wave.data[i]);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+          ctx.moveTo(x, zero);
+          ctx.lineTo(x, y);
           if (spacing >= 4) ctx.fillRect(x - 1, y - 1, 2, 2);
         }
         ctx.stroke();
       } else {
         const step = (wave.t1 - wave.t0) / wave.columns;
         for (let i = 0; i < wave.columns; i++) {
-          const y = yAt(wave.data[wave.columns + i]);
-          ctx.fillRect(xAt(wave.t0 + i * step), y, Math.max(1, step * pixels / span), Math.max(1, yAt(wave.data[i]) - y));
+          const y = Math.min(zero, yAt(wave.data[wave.columns + i]));
+          const bottom = Math.max(zero, yAt(wave.data[i]));
+          ctx.fillRect(xAt(wave.t0 + i * step), y, Math.max(1, step * pixels / span), bottom - y);
         }
       }
     };
@@ -200,12 +203,10 @@ export function RirArrival({ lane, channel, onset, active }: { lane: Lane; chann
             style={{ left: `${x * 100}%` }}><span>{i === 0 ? t('Direct') : `${t('Arrival')} ${i}`}</span></div>;
         })}
       </div>
-      <div className="rir-delay-axis" aria-label={t('Delay in milliseconds')}>
-        {Array.from({ length: 5 }, (_, i) => <span key={i}>{milliseconds(start + span * i / 4)}</span>)}
-      </div>
+      <ImpulseAxis start={start} span={span} width={width} sr={sr} samples={samples} marker={direct?.sample} />
     </div>
     <div className="rir-arrival-caption">
-      <span>{t('Delay τ (ms) · Signed h[n]')}</span>
+      <span>{t('Sample index τ · Delay (ms) · Signed h[τ]')}</span>
       <span>{wave?.first === undefined ? t('Min/max overview') : t('Raw samples')}</span>
     </div>
     {settingReference && <p className="rir-inline-status" role="status">{t('Click the new direct reference.')}</p>}

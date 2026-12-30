@@ -12,7 +12,7 @@ export interface ViewStyle {
 export interface SpectralView extends ViewStyle {
   kind: 'audio'; preset: string; n_fft: number; win_length: number; hop: number;
   window: string; window_param: number; yscale: 'linear' | 'log';
-  mode: 'W' | 'S' | 'W+S'; split: number; transform: 'stft' | 'mel'; mel: MelSettings;
+  mode: 'W' | 'I' | 'S' | 'W+S'; impulseDb: boolean; split: number; transform: 'stft' | 'mel'; mel: MelSettings;
 }
 export interface FeatureView extends ViewStyle { kind: 'feature' }
 export type ViewConfig = SpectralView | FeatureView;
@@ -33,7 +33,7 @@ function viewStyle(laneId: string, f_lo: number, f_hi: number): ViewStyle {
 export function viewFromPreset(laneId: string, preset: Preset): SpectralView {
   return { ...viewStyle(laneId, preset.f_min_hz, preset.f_max_hz), kind: 'audio', preset: preset.name,
     n_fft: preset.n_fft, win_length: preset.win_length, hop: preset.hop, window: preset.window,
-    window_param: preset.window_param ?? 0, yscale: preset.yscale, mode: 'W+S', split: 0.3,
+    window_param: preset.window_param ?? 0, yscale: preset.yscale, mode: 'W+S', impulseDb: true, split: 0.3,
     transform: 'stft', mel: { n_mels: 80, fmin: 0, fmax: preset.sr / 2, htk: false } };
 }
 export function viewForFeature(lane: FeatureLane): FeatureView {

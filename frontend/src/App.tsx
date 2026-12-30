@@ -7,7 +7,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { notifications } from '@mantine/notifications';
 import { Loader, Modal } from '@mantine/core';
 import { IconFolderOpen, IconHeadphones, IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconPlayerRecord, IconRepeat, IconCursorText, IconArrowsMove, IconDots, IconEraser } from '@tabler/icons-react';
-import { ApiError, analyze, analyzers, armRecording, audioDevices, body, calibrateRecording, editLane, json, mixdown, notifyApiFailure, request, saveLane, startRecording, stepHistory, stopRecording, token } from './api/client';
+import { ApiError, analyze, analyzeRir, analyzers, armRecording, audioDevices, body, calibrateRecording, editLane, json, mixdown, notifyApiFailure, request, saveLane, startRecording, stepHistory, stopRecording, token } from './api/client';
 import { Listening } from './listening/Listening';
 import { limitSelection } from './listening/model';
 import { decodeFrame } from './api/frame';
@@ -15,8 +15,9 @@ import type { FrameArray } from './api/frame';
 import { isSpectralLane, laneDuration } from './api/types';
 import type { AnalyzerCatalog, AnalyzerDefinition, AnalyzerValue, CurveLane, DatasetProgress, WorkspaceLane } from './api/types';
 import type { AudioDevices, Directory, EditOperation, Lane, LaneEdit, MixdownRequest, OpenResult, RecordMapping, RecordMeter, RecordPreview, RecordState, RecordingWarning, SaveSubtype, SessionLane, Settings, TensorIntake } from './api/types';
-import { drawWaveform, waveformUpdates } from './render/waveform';
-import { fit, limitTimeline, pan, zoom, formatTime, yToFrequency } from './state/viewport';
+import { ImpulseAxis } from './lanes/ImpulseAxis';
+import { drawWaveform, impulseLevel, waveformUpdates } from './render/waveform';
+import { fit, impulseSpan, limitTimeline, pan, zoom, formatTime, yToFrequency } from './state/viewport';
 import { SpectralLabels, SpectralLane } from './lanes/SpectralLane';
 import { AnalyzerLanePlot } from './lanes/AnalyzerLane';
 import { ExportSelection } from './lanes/ExportSelection';
@@ -79,7 +80,11 @@ type EditDialog = { op: EditField; submit: (params: LaneEdit['params']) => void 
 type QueuedTensor = { id: number; tensor: TensorIntake; remember: boolean };
 type LaunchResult = TensorIntake | { lanes: SessionLane[]; interpretations: TensorIntake[] };
 
-function WaveCanvas({ lane, view, channel }: { lane: Lane; view: Viewport; channel: number }) {
+const viewModes = [['W', 'Waveform'], ['I', 'Impulse (stems)'], ['S', 'Spectrogram'], ['W+S', 'Waveform + spectrogram']] as const;
+
+function WaveCanvas({ lane, view, channel, impulse, impulseDb, playhead }: {
+  lane: Lane; view: Viewport; channel: number; impulse: boolean; impulseDb: boolean; playhead: number;
+}) {
   const t = useText();
   const ref = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 1, height: 160 });
@@ -88,9 +93,29 @@ function WaveCanvas({ lane, view, channel }: { lane: Lane; view: Viewport; chann
     const observer = new ResizeObserver(([entry]) => { setSize({ width: entry.contentRect.width, height: entry.contentRect.height }); });
     observer.observe(canvas); return () => observer.disconnect();
   }, []);
-  const current = useRef({ lane, view, size });
-  current.current = { lane, view, size };
+  const [peak, setPeak] = useState<number>();
+  const { id, version, sr, offset, samples } = lane;
+  useEffect(() => {
+    if (!impulse) return;
+    setPeak(undefined);
+    const controller = new AbortController();
+    // A single full-lane min/max column covers every channel and stays fixed while zooming.
+    // Include the last sample even when conversion back to samples rounds down.
+    const query = new URLSearchParams({ t0: String(offset), t1: String(offset + (samples + 0.5) / sr), width: '1' });
+    void request(`/lanes/${id}/waveform?${query}`, { signal: controller.signal }).then(r => r.arrayBuffer()).then(buffer => {
+      if (controller.signal.aborted) return;
+      const { data, shape } = decodeFrame(buffer).arrays as FrameArray;
+      let maximum = 0;
+      for (let c = 0; c < shape[0]; c++) maximum = Math.max(maximum, Math.abs(data[c * 3]), Math.abs(data[c * 3 + 1]));
+      setPeak(maximum);
+    }).catch((error: unknown) => { if (!(error instanceof DOMException && error.name === 'AbortError')) report(error); });
+    return () => controller.abort();
+  }, [impulse, id, version, sr, offset, samples]);
+  const db = impulse && impulseDb;
+  const current = useRef({ lane, view, size, impulse, db, peak });
+  current.current = { lane, view, size, impulse, db, peak };
   const cache = useRef<{ arrays: FrameArray; header: import('./api/frame').FrameHeader } | null>(null);
+  const [packet, setPacket] = useState<typeof cache.current>(null);
   const controller = useRef<AbortController | null>(null);
   const updates = useRef<ReturnType<typeof waveformUpdates> | null>(null);
   useEffect(() => {
@@ -102,7 +127,9 @@ function WaveCanvas({ lane, view, channel }: { lane: Lane; view: Viewport; chann
       const dpr = window.devicePixelRatio;
       canvas.width = Math.round(currentSize.width * dpr); canvas.height = Math.round(currentSize.height * dpr);
       const ctx = canvas.getContext('2d'); if (!ctx) return; ctx.scale(dpr, dpr);
-      drawWaveform(ctx, data.arrays, data.header, next, currentSize.width, currentSize.height, currentLane.sr, currentLane.offset);
+      const { impulse: stems, db: relative, peak: reference } = current.current;
+      if (relative && reference === undefined) return;
+      drawWaveform(ctx, data.arrays, data.header, next, currentSize.width, currentSize.height, currentLane.sr, currentLane.offset, stems, relative ? reference : undefined);
     };
     const scheduler = waveformUpdates(draw, next => {
       const { lane: currentLane, size: currentSize } = current.current;
@@ -110,13 +137,17 @@ function WaveCanvas({ lane, view, channel }: { lane: Lane; view: Viewport; chann
       if (currentSize.width === 0) return;
       controller.current?.abort();
       const active = new AbortController(); controller.current = active;
-      const width = Math.max(1, Math.round(currentSize.width * 1.5));
       const t0 = next.t0 - currentSize.width * next.secondsPerPx * 0.25;
       const t1 = next.t0 + currentSize.width * next.secondsPerPx * 1.25;
+      // The impulse window is at most 20 ms. Fetch raw values even when a small
+      // panel has fewer pixels than samples, so clicking still reads the exact tap.
+      const width = Math.max(1, Math.round(currentSize.width * 1.5),
+        current.current.impulse ? Math.ceil((t1 - t0) * currentLane.sr) + 1 : 0);
       void request(`/lanes/${currentLane.id}/waveform?${new URLSearchParams({ t0: String(t0), t1: String(t1), width: String(width), ...(currentLane.channels > 2 ? { channel: String(channel) } : {}) })}`, { signal: active.signal }).then(r => r.arrayBuffer()).then(buffer => {
         if (active.signal.aborted) return;
         const { arrays, header } = decodeFrame(buffer);
         cache.current = { arrays: arrays as FrameArray, header };
+        if (current.current.impulse) setPacket(cache.current);
         draw(current.current.view);
       }).catch((error: unknown) => { if (!(error instanceof DOMException && error.name === 'AbortError')) report(error); });
     });
@@ -128,10 +159,29 @@ function WaveCanvas({ lane, view, channel }: { lane: Lane; view: Viewport; chann
     controller.current?.abort();
     updates.current?.change(view);
   }, [view, size]);
-  return <canvas ref={ref} aria-label={`${t('Waveform')} ${lane.name}`} />;
+  // Changing the vertical scale redraws the cached samples.
+  useLayoutEffect(() => {
+    setPacket(impulse ? cache.current : null);
+    updates.current?.redraw(current.current.view);
+  }, [impulse, db, peak]);
+  const index = Math.round((playhead - offset) * sr);
+  const relative = packet && packet.arrays.shape.length === 2 ? index - Number(packet.header.first_sample) : -1;
+  const visible = playhead >= view.t0 && playhead < view.t0 + view.secondsPerPx * size.width;
+  const values = packet && visible && relative >= 0 && relative < packet.arrays.shape[1]
+    ? Array.from({ length: packet.arrays.shape[0] }, (_, c) => packet.arrays.data[c * packet.arrays.shape[1] + relative]) : [];
+  return <>
+    <canvas ref={ref} aria-label={`${t('Waveform')} ${lane.name}`} />
+    {impulse && peak !== undefined && <output className="impulse-reading">
+      <span>{peak === 0 ? t('Silent') : <>{t('Lane peak')} {Number(peak.toPrecision(5))} = 0 dB</>}</span>
+      {values.length === 0 && <span>{t('Click a stem to read its level')}</span>}
+      {values.map((v, c) => <span key={c}>Ch {lane.channels > 2 ? channel + 1 : c + 1} · h[{index}] {Number(v.toPrecision(5))} · <b>{v === 0 ? '−∞' : impulseLevel(v, peak).toFixed(2).replace('-', '−')} dB</b></span>)}
+    </output>}
+    {impulse && <ImpulseAxis start={view.t0 - offset} span={view.secondsPerPx * size.width} width={size.width}
+      sr={sr} samples={samples} marker={index} />}
+  </>;
 }
 
-function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, tool, moveLane, playhead, channel, children, mode, split, setSplit, onHover, commands, working, onTimeGroup, onMenu, showSelection, isSelected }: { lane: WorkspaceLane; view: Viewport; onWidth: (width: number) => void; selection: [number, number] | null; setSelection: (value: [number, number] | null) => void; setPlayhead: (value: number) => void; tool: 'time' | 'move' | 'frequency' | 'brush'; moveLane: (offset: number) => void; playhead: number; channel: number; children: React.ReactNode; mode: SpectralView['mode']; split: number; setSplit: (value: number) => void; onHover: (event: ReactPointerEvent<HTMLDivElement> | null) => void; commands?: SelectionCommands; working: boolean; onTimeGroup: (extend: boolean, grouped: boolean) => void; onMenu: (x: number, y: number) => void; showSelection: boolean; isSelected: boolean }) {
+function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, tool, moveLane, playhead, channel, children, mode, impulseDb, split, setSplit, onHover, commands, working, onTimeGroup, onMenu, showSelection, isSelected }: { lane: WorkspaceLane; view: Viewport; onWidth: (width: number) => void; selection: [number, number] | null; setSelection: (value: [number, number] | null) => void; setPlayhead: (value: number) => void; tool: 'time' | 'move' | 'frequency' | 'brush'; moveLane: (offset: number) => void; playhead: number; channel: number; children: React.ReactNode; mode: SpectralView['mode']; impulseDb: boolean; split: number; setSplit: (value: number) => void; onHover: (event: ReactPointerEvent<HTMLDivElement> | null) => void; commands?: SelectionCommands; working: boolean; onTimeGroup: (extend: boolean, grouped: boolean) => void; onMenu: (x: number, y: number) => void; showSelection: boolean; isSelected: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const drag = useRef<{ start: number; keepSelection: boolean } | null>(null);
   const handle = useRef<0 | 1 | null>(null);
@@ -147,7 +197,12 @@ function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, t
   return <div ref={root} className="wave" onPointerDown={event => {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    const start = time(event);
+    let start = time(event);
+    if (mode === 'I' && lane.kind === 'audio' && tool === 'time') {
+      const tick = (event.target as HTMLElement).closest<HTMLElement>('[data-sample]');
+      const n = tick ? Number(tick.dataset.sample) : Math.round((start - lane.offset) * lane.sr);
+      if (n >= 0 && n < lane.samples) start = Math.max(0, lane.offset + n / lane.sr);
+    }
     const grouped = event.metaKey || event.ctrlKey;
     drag.current = { start, keepSelection: grouped && selection !== null };
     setPlayhead(start);
@@ -176,9 +231,11 @@ function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, t
     if (!commands || !showSelection || !selection || at < selection[0] || at > selection[1]) return;
     event.preventDefault(); event.stopPropagation(); onMenu(event.clientX, event.clientY);
   }}>
-    {lane.kind === 'audio' && <div className="waveform-part" style={{ height: mode === 'W' ? '100%' : mode === 'S' ? 0 : `${split * 100}%` }}><WaveCanvas lane={lane} view={view} channel={channel} /></div>}{children}
+    {lane.kind === 'audio' && <div className="waveform-part" style={{ height: mode === 'S' ? 0 : mode === 'I' ? 'calc(100% - 36px)' : mode === 'W+S' ? `${split * 100}%` : '100%' }}>
+      <WaveCanvas lane={lane} view={view} channel={channel} impulse={mode === 'I'} impulseDb={impulseDb} playhead={playhead} />
+    </div>}{children}
     {mode === 'W+S' && <div className="split-resizer" style={{ top: `${split * 100}%` }} onPointerDown={event => { event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { event.stopPropagation(); if (event.currentTarget.hasPointerCapture(event.pointerId)) { const rect = (event.currentTarget.parentElement as HTMLElement).getBoundingClientRect(); setSplit(Math.max(0.1, Math.min(0.9, (event.clientY - rect.top) / rect.height))); } }} onPointerUp={event => event.stopPropagation()} />}
-    <div className="playhead" style={{ position: 'absolute', left: (playhead - view.t0) / view.secondsPerPx, top: 0, bottom: 0, width: 1, background: '#ffd166', pointerEvents: 'none' }} />
+    <div className="playhead" style={{ position: 'absolute', left: (playhead - view.t0) / view.secondsPerPx, top: mode === 'I' ? 'var(--impulse-head)' : 0, bottom: mode === 'I' ? 36 : 0, width: 1, background: '#ffd166', pointerEvents: 'none' }} />
     {showSelection && selection && <div className="selection" style={{ left: (selection[0] - view.t0) / view.secondsPerPx, width: (selection[1] - selection[0]) / view.secondsPerPx }}>{commands && isSelected && selection[1] > selection[0] && <SelectionActions commands={commands} time disabled={working} />}{([0, 1] as const).map(index => <div key={index} className={`selection-handle handle-${index}`} onPointerDown={event => { event.stopPropagation(); event.currentTarget.parentElement?.parentElement?.setPointerCapture(event.pointerId); handle.current = index; }} />)}</div>}
   </div>;
 }
@@ -201,13 +258,16 @@ function TimeInput({ label, value, onChange }: { label: string; value: number; o
 }
 
 function FrequencyAxis({ config, lane, channels, frame, change }: { config: ViewConfig; lane: SessionLane; channels: number; frame?: SpectralFrame; change: (patch: ViewPatch) => void }) {
+  const t = useText();
   const drag = useRef<{ y: number; lo: number; hi: number } | null>(null);
   const scale = viewScale(config);
   const isFeature = lane.kind === 'feature';
   const isMel = config.kind === 'audio' && config.transform === 'mel';
   const label = (frequency: number) => frequency >= 1000 ? `${(frequency / 1000).toFixed(frequency % 1000 ? 1 : 0)}k` : String(Math.round(frequency));
   // Stacked channel surfaces share the area below the waveform; each gets its own label set.
-  const top = config.kind === 'audio' && config.mode === 'W+S' ? config.split : 0;
+  const top = config.kind === 'feature' || config.mode === 'S' ? 0 : config.mode === 'W+S' ? config.split : 1;
+  const impulse = config.kind === 'audio' && config.mode === 'I';
+  const db = impulse && config.impulseDb;
   const span = (1 - top) / channels;
   const place = (channel: number) => ({ top: `${(top + span * channel) * 100}%`, bottom: `${span * (channels - 1 - channel) * 100}%` });
   const bounds = frequencyViewport(config);
@@ -217,9 +277,12 @@ function FrequencyAxis({ config, lane, channels, frame, change }: { config: View
       const position = (bounds.hi - coordinate) / (bounds.hi - bounds.lo);
       return position >= 0 && position <= 1 ? [{ position, value: frame.f_axis.scale === 'index' ? String(coordinate) : label(frame.row_freqs[row]) }] : [];
     }) : [];
-  const description = isFeature ? featureAxisLabel(lane.freq_axis) : isMel ? 'Mel channel frequencies (Hz)' : undefined;
+  const description = isFeature ? featureAxisLabel(lane.freq_axis) : isMel && top < 1 ? 'Mel channel frequencies (Hz)' : undefined;
   return <div className="frequency-axis" aria-label={description} title={description}
-    onPointerDown={event => { drag.current = { y: event.clientY, lo: config.f_lo, hi: config.f_hi }; event.currentTarget.setPointerCapture(event.pointerId); }}
+    onPointerDown={event => {
+      if ((event.target as HTMLElement).closest('.amplitude-labels')) return;
+      drag.current = { y: event.clientY, lo: config.f_lo, hi: config.f_hi }; event.currentTarget.setPointerCapture(event.pointerId);
+    }}
     onPointerMove={event => {
       if (!drag.current) return;
       const delta = (event.clientY - drag.current.y) / event.currentTarget.clientHeight;
@@ -236,7 +299,13 @@ function FrequencyAxis({ config, lane, channels, frame, change }: { config: View
         change({ f_lo: lo, f_hi: lo * ratio });
       }
     }} onPointerUp={() => { drag.current = null; }}>
-    {Array.from({ length: channels }, (_, channel) => isFeature || isMel ? <div key={channel} className="axis-labels packet-axis" style={place(channel)}>
+    {top > 0 && <div className={db ? 'amplitude-labels impulse-levels' : 'amplitude-labels'}
+      aria-label={t(db ? 'Level relative to the peak across all channels' : 'Amplitude axis')} style={{ height: impulse ? 'calc(100% - 36px - var(--impulse-head))' : `${top * 100}%` }}>
+      {Array.from({ length: channels }, (_, channel) => <div key={channel}>{db
+        ? <><span>0 dB</span><span>−20</span><span>−40</span><span>−60</span><span>−80</span></>
+        : <><span>+1</span><span>0</span><span>−1</span></>}</div>)}
+    </div>}
+    {top < 1 && Array.from({ length: channels }, (_, channel) => isFeature || isMel ? <div key={channel} className="axis-labels packet-axis" style={place(channel)}>
       <SpectralLabels labels={packetLabels} align="right" />
     </div> : <div key={channel} className="axis-labels" style={place(channel)}><span>{label(config.f_hi)}</span><span>{label(scale === 'log' ? Math.sqrt(config.f_lo * config.f_hi) : (config.f_lo + config.f_hi) / 2)}</span><span>{label(config.f_lo)}</span></div>)}
   </div>;
@@ -292,7 +361,14 @@ export default function App() {
   const overviewDrag = useRef<{ x: number; view: Viewport; mode: 'move' | 'start' | 'end' } | null>(null);
   const [targets, setTargets] = useState<Record<string, HTMLElement>>({});
   const [lanes, setLanes] = useState<WorkspaceLane[]>([]); const [selected, setSelected] = useState('');
-  const [requestedView, setView] = useState<Viewport>({ t0: 0, secondsPerPx: 0.01 }); const [width, setWidth] = useState(600);
+  const [views, setViews] = useState<LaneView[]>([]);
+  const [width, setWidth] = useState(600);
+  const inspecting = views.some(item => item.kind === 'audio' && item.mode === 'I');
+  const normalTimeline = useState<Viewport>({ t0: 0, secondsPerPx: 0.01 });
+  const detailTimeline = useState<Viewport>({ t0: 0, secondsPerPx: impulseSpan / 600 });
+  const [requestedView, setView] = inspecting ? detailTimeline : normalTimeline;
+  const [, setDetail] = detailTimeline;
+  const maxSpan = inspecting ? impulseSpan : Infinity;
   const widthRef = useRef(width); widthRef.current = width;
   const [tool, setTool] = useState<'time' | 'move' | 'frequency' | 'brush'>('time');
   const [tfSelection, setTfSelection] = useState<TfSelectionState | null>(null);
@@ -313,8 +389,13 @@ export default function App() {
   // A recording can grow past the last loaded sample. Never accumulate overscroll
   // in state: the next wheel event must start at the actual visible boundary.
   const limit = lanes.length && recordState.state !== 'recording' ? end : Infinity;
-  const view = limitTimeline(requestedView, width, limit);
+  const view = limitTimeline(requestedView, width, limit, maxSpan);
   if (view !== requestedView) setView(view);
+  const focusRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (inspecting) return () => focusRequest.current?.abort();
+  }, [inspecting]);
+  const showExtent = () => setView(inspecting ? zoom(view, width / 2, Infinity, impulseSpan / width) : fit(start, end, width));
   const recordStateRef = useRef(idleRecording);
   const recordNotices = useRef(new Set<RecordState['notice']>());
   const [meter, setMeter] = useState<RecordMeter | null>(null);
@@ -342,7 +423,6 @@ export default function App() {
   const playback = useRef<Playback | null>(null);
   const [playing, setPlaying] = useState(false); const [loop, setLoop] = useState(false);
   const [channels, setChannels] = useState<Record<string, number>>({});
-  const [views, setViews] = useState<LaneView[]>([]);
   const [catalog, setCatalog] = useState<AnalyzerCatalog | null>(null);
   const [datasetProgress, setDatasetProgress] = useState<Partial<Record<string, DatasetProgress>>>({});
   const [analyzerFeedback, setAnalyzerFeedback] = useState<AnalyzerFeedback | null>(null);
@@ -409,6 +489,33 @@ export default function App() {
     measure(); const observer = new ResizeObserver(measure); observer.observe(list);
     return () => observer.disconnect();
   }, [targets, views]);
+  function openImpulse(lane: Lane, channel: number) {
+    if (inspecting) return;
+    const visible = lane.offset + laneDuration(lane) > view.t0 && lane.offset < view.t0 + width * view.secondsPerPx;
+    if (visible && width * view.secondsPerPx <= impulseSpan) {
+      setDetail(view);
+      return;
+    }
+    // Keep the main timeline intact and leave room on both sides of the first arrival.
+    const duration = Math.min(impulseSpan, Math.min(96, lane.samples) / lane.sr);
+    const around = (at: number) => limitTimeline({
+      t0: Math.min(lane.offset + laneDuration(lane) - duration, Math.max(lane.offset, at - duration / 2)),
+      secondsPerPx: duration / width,
+    }, width, limit, impulseSpan);
+    if (selection && selection[1] > selection[0] && selection[0] < lane.offset + laneDuration(lane) && selection[1] > lane.offset) {
+      setDetail(around((selection[0] + selection[1]) / 2));
+      return;
+    }
+    const initial = around(lane.offset);
+    setDetail(initial);
+    const controller = new AbortController();
+    focusRequest.current = controller;
+    void analyzeRir({ lane: lane.id, channel, bands: [], use_lundeby: false }, controller.signal).then(result => {
+      const onset = result.bands.broadband.onset_s;
+      // A pan or zoom while the request was pending takes precedence.
+      if (onset !== null && !controller.signal.aborted) setDetail(old => old === initial ? around(lane.offset + onset) : old);
+    }).catch((error: unknown) => { if (!controller.signal.aborted) report(error); });
+  }
   const activeView = views.find(item => item.id === selectedView);
   const audioLanes = lanes.filter(lane => lane.kind === 'audio');
   const audioViews = views.filter(config => config.kind === 'audio');
@@ -666,7 +773,8 @@ export default function App() {
     const plotWidth = plotHost.current.querySelector('.overview')?.getBoundingClientRect().width;
     setView(fit(Math.max(0, lane.offset), lane.offset + laneDuration(lane), plotWidth || widthRef.current));
   }, [lanes, targets.lanes]);
-  const longest = audioLanes.reduce<Lane | undefined>((best, lane) => !best || lane.samples / lane.sr > best.samples / best.sr ? lane : best, undefined);
+  const overviewLane = inspecting ? audioLanes.find(item => item.id === selected) : undefined;
+  const overviewSource = overviewLane ?? audioLanes.reduce<Lane | undefined>((best, lane) => !best || lane.samples / lane.sr > best.samples / best.sr ? lane : best, undefined);
   const patch = (id: string, values: object) => run(request(`/lanes/${id}`, { ...body(values), method: 'PATCH' }));
   const remember = (file: string) => setRecent(old => {
     const next = [file, ...old.filter(item => item !== file)].slice(0, 10);
@@ -964,7 +1072,7 @@ export default function App() {
           </>}
         </>}
         {current.kind === 'empty' && <>
-          {menuButton(t('Show all'), () => setView(fit(start, end, width)), '0')}
+          {menuButton(t(inspecting ? 'Show 20 ms' : 'Show all'), showExtent, '0')}
           {menuButton(t('Open Dataset'), openDataset)}
         </>}
       </>;
@@ -1004,8 +1112,8 @@ export default function App() {
       if (event.code === 'Space') { event.preventDefault(); togglePlay(); }
       if (event.key.toLowerCase() === 'l') setLoop(value => !value);
       if (event.key === '=' || event.key === '+') setView(v => zoom(v, width / 2, 0.5));
-      if (event.key === '-') setView(v => zoom(v, width / 2, 2));
-      if (event.key === '0') setView(fit(start, end, width));
+      if (event.key === '-') setView(v => zoom(v, width / 2, 2, maxSpan / width));
+      if (event.key === '0') showExtent();
       if (key === 'z') zoomSelection(tfSelection !== null);
       if (event.key.toLowerCase() === 't') setTool('time');
       if (event.key.toLowerCase() === 'v') setTool('move');
@@ -1047,12 +1155,12 @@ export default function App() {
         const lo = Math.max(min, Math.min(max-span, low + fraction * ((high-low)-span)));
         updateView(config.id, { f_lo: scale === 'log' ? Math.exp(lo) : lo, f_hi: scale === 'log' ? Math.exp(lo+span) : lo+span });
       }
-      else if (event.ctrlKey || event.metaKey) { event.preventDefault(); const rect = (element.querySelector('.overview') as HTMLElement).getBoundingClientRect(); setView(v => zoom(v, event.clientX - rect.left, Math.exp(event.deltaY * 0.002))); }
+      else if (event.ctrlKey || event.metaKey) { event.preventDefault(); const rect = (element.querySelector('.overview') as HTMLElement).getBoundingClientRect(); setView(v => zoom(v, event.clientX - rect.left, Math.exp(event.deltaY * 0.002), maxSpan / rect.width)); }
       else if (event.shiftKey || event.deltaX) { event.preventDefault(); setView(v => pan(v, event.deltaX || event.deltaY)); }
     };
     element.addEventListener('wheel', wheel, { passive: false });
     return () => element.removeEventListener('wheel', wheel);
-  }, [targets, views, lanes, updateView]);
+  }, [targets, views, lanes, updateView, maxSpan, setView]);
   const tickPrecision = width === 0 ? 3 : Math.max(3, -Math.floor(Math.log10(width * view.secondsPerPx / 5)));
 
   const changeActive = (patch: ViewPatch) => { if (activeView) updateView(activeView.id, patch); };
@@ -1162,7 +1270,16 @@ export default function App() {
         <ul className="record-warnings">{active.record_warnings.map((warning, i) => <li key={i}>{warning.time_s.toFixed(3)} s · {t(warningLabels[warning.type])}</li>)}</ul>
       </>}</> : t('Select a lane')}</div>,
     settings: <div className="panel">{settings && <><label>{t('Compute device')} <select aria-label={t('Compute device')} value={settings.compute_device} onChange={event => run(json<Settings>('/settings', body({ compute_device: event.target.value })).then(setSettings))}><option value="auto">{t('auto')}</option>{settings.available_devices.map(device => <option key={device}>{device}</option>)}</select></label><p>{t('Current:')} {settings.compute_device}</p><p>{t('Self-check:')} {settings.self_check ? JSON.stringify(settings.self_check) : t('failed')}</p>{settings.reason && <p role="alert">{settings.reason}</p>}</>}</div>,
-    lanes: <div className="lanes" ref={plotHost} style={{ '--scrollbar-width': `${scrollbarWidth}px` } as React.CSSProperties} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); for (const file of event.dataTransfer.files) run(json<OpenResult>(`/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file }).then(result => acceptOpen(result))); }}><div className={`timeline ${width < 350 ? 'compact' : ''}`}>{Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `calc(var(--plot-left) + (100% - var(--plot-left) - var(--plot-right) - var(--scrollbar-width)) * ${i / 5})`, transform: i === 0 ? 'none' : i === 5 ? 'translateX(-100%)' : 'translateX(-50%)' }}>{(view.t0 + width * view.secondsPerPx * i / 5).toFixed(tickPrecision)}</span>)}</div><div className="overview" onPointerDown={event => { const rect = event.currentTarget.getBoundingClientRect(); const x = event.clientX - rect.left; const left = (view.t0-start) / extent * rect.width; const right = (view.t0 + width * view.secondsPerPx-start) / extent * rect.width; const mode = Math.abs(x - left) < 6 ? 'start' : Math.abs(x - right) < 6 ? 'end' : 'move'; overviewDrag.current = { x: event.clientX, view, mode }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const drag = overviewDrag.current; if (!drag) return; const delta = (event.clientX - drag.x) / event.currentTarget.clientWidth * extent; const oldEnd = drag.view.t0 + width * drag.view.secondsPerPx; setView(drag.mode === 'move' ? { ...drag.view, t0: drag.view.t0 + delta } : drag.mode === 'start' ? fit(Math.max(0, Math.min(oldEnd - 0.001, drag.view.t0 + delta)), oldEnd, width) : fit(drag.view.t0, Math.min(end, Math.max(drag.view.t0 + 0.001, oldEnd + delta)), width)); }} onPointerUp={() => { overviewDrag.current = null; }}>{longest && <OverviewWave lane={longest} start={start} end={end} />}<div className="overview-box" style={{ left: `${(view.t0-start) / extent * 100}%`, width: `${width * view.secondsPerPx / extent * 100}%` }} /></div><canvas className="spectral-canvas" ref={glCanvas} /><div className="lane-list" onContextMenu={event => {
+    lanes: <div className="lanes" ref={plotHost} style={{ '--scrollbar-width': `${scrollbarWidth}px` } as React.CSSProperties} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); for (const file of event.dataTransfer.files) run(json<OpenResult>(`/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file }).then(result => acceptOpen(result))); }}><div className={`timeline ${width < 350 ? 'compact' : ''}`}>{Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `calc(var(--plot-left) + (100% - var(--plot-left) - var(--plot-right) - var(--scrollbar-width)) * ${i / 5})`, transform: i === 0 ? 'none' : i === 5 ? 'translateX(-100%)' : 'translateX(-50%)' }}>{inspecting ? `${((view.t0 + width * view.secondsPerPx * i / 5) * 1000).toFixed(Math.max(3, tickPrecision - 3))} ms` : (view.t0 + width * view.secondsPerPx * i / 5).toFixed(tickPrecision)}</span>)}</div><div className="overview" onPointerDown={event => { const rect = event.currentTarget.getBoundingClientRect(); const x = event.clientX - rect.left; const left = (view.t0-start) / extent * rect.width; const right = (view.t0 + width * view.secondsPerPx-start) / extent * rect.width; if (inspecting) {
+        const moved = x < left || x > right
+          ? limitTimeline({ ...view, t0: x / rect.width * extent - width * view.secondsPerPx / 2 }, width, end, impulseSpan)
+          : view;
+        setView(moved);
+        overviewDrag.current = { x: event.clientX, view: moved, mode: 'move' };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        return;
+      }
+      const mode = Math.abs(x - left) < 6 ? 'start' : Math.abs(x - right) < 6 ? 'end' : 'move'; overviewDrag.current = { x: event.clientX, view, mode }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const drag = overviewDrag.current; if (!drag) return; const delta = (event.clientX - drag.x) / event.currentTarget.clientWidth * extent; const oldEnd = drag.view.t0 + width * drag.view.secondsPerPx; setView(drag.mode === 'move' ? { ...drag.view, t0: drag.view.t0 + delta } : drag.mode === 'start' ? fit(Math.max(0, Math.min(oldEnd - 0.001, drag.view.t0 + delta)), oldEnd, width) : fit(drag.view.t0, Math.min(end, Math.max(drag.view.t0 + 0.001, oldEnd + delta)), width)); }} onPointerUp={() => { overviewDrag.current = null; }}>{overviewSource && <OverviewWave lane={overviewSource} start={start} end={end} />}<div className="overview-box" style={{ left: `${(view.t0-start) / extent * 100}%`, width: `${width * view.secondsPerPx / extent * 100}%` }} /></div><canvas className="spectral-canvas" ref={glCanvas} /><div className="lane-list" onContextMenu={event => {
       event.preventDefault(); setMenu({ kind: 'empty', x: event.clientX, y: event.clientY });
     }}>{views.map(config => {
       const lane = lanes.find(item => item.id === config.laneId);
@@ -1175,6 +1292,7 @@ export default function App() {
       const preview = target < 0 ? undefined : previews[target];
       const audioConfig = config.kind === 'audio' ? config : undefined;
       const mode = audioConfig?.mode ?? 'S';
+      const showsSpectrum = mode === 'S' || mode === 'W+S';
       const split = audioConfig?.split ?? 0;
       const selectedChannel = channels[lane.id] ?? 0;
       const channelList = audio && audio.channels <= 2 ? Array.from({ length: audio.channels }, (_, channel) => channel) : [selectedChannel];
@@ -1186,6 +1304,11 @@ export default function App() {
         if (!event) { setHover(''); return; }
         const plot = event.currentTarget.getBoundingClientRect();
         const projectTime = view.t0 + (event.clientX - plot.left) * view.secondsPerPx;
+        if (mode === 'I' && audio) {
+          const sample = Math.round((projectTime - audio.offset) * audio.sr);
+          setHover(sample < 0 || sample >= audio.samples ? '' : `${lane.name} · τ ${sample} · ${(1000 * sample / audio.sr).toFixed(3)} ms`);
+          return;
+        }
         if (!spectrum) { setHover(`${lane.name} · ${projectTime.toFixed(3)} s`); return; }
         const stack = event.currentTarget.querySelector('.spectral-stack')?.getBoundingClientRect();
         const overSpectrum = stack && event.clientY >= stack.top && event.clientY < stack.bottom
@@ -1215,7 +1338,8 @@ export default function App() {
       };
       const note = audio?.listening_note;
       const fillLane = audio && views.length === 1 && config.height === 160;
-      return <div className={`lane ${config.id === selectedView ? 'selected-view' : ''}`} key={config.id} style={{ height: fillLane ? 'max(160px, 100%)' : config.height + (overlays.length ? 27 : 0) + (note ? 36 : 0) }}
+      const laneHeight = mode === 'I' ? Math.max(config.height, 208) : config.height;
+      return <div className={`lane ${mode === 'I' ? 'impulse-lane' : ''} ${config.id === selectedView ? 'selected-view' : ''}`} key={config.id} style={{ height: fillLane ? `max(${laneHeight}px, 100%)` : laneHeight + (overlays.length ? 27 : 0) + (note ? 36 : 0) }}
         data-view-id={config.id} data-lane-id={lane.id} onPointerDown={selectView} onFocus={selectView}>
         <div className="lane-header" onContextMenu={event => {
           if (!audio) return;
@@ -1257,7 +1381,14 @@ export default function App() {
             }}>×</button>
           </div>
           {audio && <>
-            <div className="view-modes">{(['W', 'S', 'W+S'] as const).map(mode => <button key={mode} aria-pressed={config.kind === 'audio' && config.mode === mode} onClick={() => update({ mode })}>{mode}</button>)}</div>
+            <div className="view-modes">{viewModes.map(([mode, title]) => <button key={mode} title={t(title)} aria-pressed={config.kind === 'audio' && config.mode === mode} onClick={() => {
+              if (mode === 'I') openImpulse(audio, selectedChannel);
+              update({ mode });
+            }}>{mode}</button>)}</div>
+            {audioConfig?.mode === 'I' && <div className="impulse-scales">
+              <button title={t('Level relative to the peak across all channels')} aria-pressed={audioConfig.impulseDb} onClick={() => update({ impulseDb: true })}>dB</button>
+              <button title={t('Signed impulse amplitude')} aria-pressed={!audioConfig.impulseDb} onClick={() => update({ impulseDb: false })}>h[τ]</button>
+            </div>}
             {audio.channels > 2 && <label>{t('Channel')} <select aria-label={t('Channel')} value={selectedChannel} onChange={event => setChannels(old => ({ ...old, [lane.id]: Number(event.target.value) }))}>{Array.from({ length: audio.channels }, (_, channel) => <option key={channel} value={channel}>{channel + 1}</option>)}</select></label>}
             <label>{t('Gain')} <input aria-label={t('Gain')} type="number" defaultValue={audio.gain_db} key={audio.gain_db} onBlur={event => patch(lane.id, { gain_db: Number(event.target.value) })} /></label>
           </>}
@@ -1274,7 +1405,7 @@ export default function App() {
         {spectrum ? <FrequencyAxis config={spectrum.config} lane={spectrum.lane} channels={channelList.length} frame={frames.current.get(`${config.id}:${channelList[0]}`)?.frame} change={update} />
           : <div className="frequency-axis analyzer-axis">{lane.kind === 'curve' && lane.unit}</div>}
         <LanePlot lane={lane} view={view} isSelected={config.id === selectedView} working={working}
-          commands={audio && timeCommands(audio)} mode={mode} split={split} setSplit={split => update({ split })} onHover={hoverLane}
+          commands={audio && timeCommands(audio)} mode={mode} impulseDb={audioConfig?.impulseDb === true} split={split} setSplit={split => update({ split })} onHover={hoverLane}
           onWidth={setWidth} selection={selection} showSelection={!timeGroup.length || timeGroup.includes(lane.id)}
           setSelection={value => { setTfSelection(null); setSelection(value); }}
           onMenu={(x, y) => { if (audio) { selectView(); setMenu({ kind: 'time', lane: audio, x, y }); } }}
@@ -1285,7 +1416,7 @@ export default function App() {
             else setTimeGroup([lane.id]);
           }}
           playhead={playhead} channel={selectedChannel} setPlayhead={setPlayhead} tool={tool} moveLane={offset => patch(lane.id, { offset })}>
-          {spectrum && mode !== 'W' && <div className="spectral-stack" style={{ height: mode === 'S' ? '100%' : `${(1 - split) * 100}%` }}>
+          {spectrum && showsSpectrum && <div className="spectral-stack" style={{ height: mode === 'S' ? '100%' : `${(1 - split) * 100}%` }}>
             {channelList.map(channel => <SpectralLane key={channel} lane={spectrum.lane} config={spectrum.config} view={view} channel={channel} onFrame={onFrame}
               onSelectChannel={() => {
                 if (tool === 'time' && audio?.channels === 2 && channel !== selectedChannel) {
@@ -1313,7 +1444,7 @@ export default function App() {
           {!isSpectralLane(lane) && <AnalyzerLanePlot lane={lane} view={view} />}
           {takeOrigin !== null && preview && <RecordingWave frames={preview} origin={takeOrigin} view={view} label={lane.name} />}
         </LanePlot>
-        <div className={`colorbar-gutter${labelColorbar ? ' labeled-colorbar' : ''}`}>{spectrum?.config.colorbar && mode !== 'W' && <>
+        <div className={`colorbar-gutter${labelColorbar ? ' labeled-colorbar' : ''}`}>{spectrum?.config.colorbar && showsSpectrum && <>
           <div className="colorbar" style={{ top: mode === 'W+S' ? `${split * 100}%` : 0, background: `linear-gradient(to top, ${Array.from({ length: 16 }, (_, index) => {
             const lut = colorLut(spectrum.config.cmap); const i = Math.round(index * 255 / 15) * 4;
             return `rgb(${lut[i]},${lut[i + 1]},${lut[i + 2]})`;
@@ -1322,7 +1453,7 @@ export default function App() {
         </>}</div>
         <div className="row-resizer" onPointerDown={event => {
           event.currentTarget.setPointerCapture(event.pointerId);
-          event.currentTarget.dataset.start = String(event.clientY); event.currentTarget.dataset.height = String(fillLane ? (event.currentTarget.parentElement as HTMLElement).clientHeight : config.height);
+          event.currentTarget.dataset.start = String(event.clientY); event.currentTarget.dataset.height = String(fillLane ? (event.currentTarget.parentElement as HTMLElement).clientHeight : laneHeight);
         }} onPointerMove={event => {
           if (event.currentTarget.hasPointerCapture(event.pointerId)) update({ height: Math.max(80, Number(event.currentTarget.dataset.height) + event.clientY - Number(event.currentTarget.dataset.start)) });
         }} />

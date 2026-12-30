@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { decodeFrame } from '../../src/api/frame';
@@ -7,13 +8,13 @@ const sr = 48000;
 const length = 8192;
 const pulses = [[240, 0.5], [480, -0.75], [840, 0.125]] as const;
 
-function impulseResponse() {
+function impulseResponse(points: readonly (readonly [number, number])[] = pulses) {
   const bytes = Buffer.alloc(44 + 4 * length);
   bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
   bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(3, 20); bytes.writeUInt16LE(1, 22);
   bytes.writeUInt32LE(sr, 24); bytes.writeUInt32LE(4 * sr, 28); bytes.writeUInt16LE(4, 32); bytes.writeUInt16LE(32, 34);
   bytes.write('data', 36); bytes.writeUInt32LE(4 * length, 40);
-  for (const [sample, coefficient] of pulses) bytes.writeFloatLE(coefficient, 44 + 4 * sample);
+  for (const [sample, coefficient] of points) bytes.writeFloatLE(coefficient, 44 + 4 * sample);
   return bytes;
 }
 
@@ -112,4 +113,96 @@ test('inspects signed impulse response arrivals without changing decay analysis'
   expect(await edcPixels()).toBe(edcBefore);
   expect(analysisRequests).toEqual([]);
   await page.screenshot({ path: 'test-results/screens/M7-rir.png' });
+});
+
+// The columns of the canvas row at `fraction` of its height whose green channel is high, in CSS px from the middle of the canvas.
+// A stem or a dot is lit; the plot background and the zero line are not.
+const litFromMiddle = (canvas: Locator, fraction: number) => canvas.evaluate((element: HTMLCanvasElement, at: number) => {
+  const scale = element.width / element.getBoundingClientRect().width;
+  const row = (element.getContext('2d') as CanvasRenderingContext2D).getImageData(0, Math.round(at * element.height), element.width, 1).data;
+  return Array.from({ length: element.width }, (_, x) => x).filter(x => row[4 * x + 1] > 60).map(x => (x - element.width / 2) / scale);
+}, fraction);
+
+// On the row halfway between the zero line and the pulse only the stem in the middle is lit: no line runs from it to the neighbouring samples.
+const expectStem = (canvas: Locator, fraction: number) => expect.poll(async () => {
+  const lit = await litFromMiddle(canvas, fraction);
+  const stray = lit.filter(offset => Math.abs(offset) > 2);
+  return lit.length === 0 ? 'nothing is lit' : stray.length ? `lit away from the stem: ${stray.map(offset => Math.round(offset)).join(', ')} px` : 'stem';
+}).toBe('stem');
+
+test('the RIR plot and the Impulse mode draw each sample as a stem from the zero line', async ({ page, server }) => {
+  const file = join(server.home, 'pulses.wav');
+  await writeFile(file, impulseResponse([[length / 2, 0.5], [4336, -0.75], [4696, 0.125]]));
+  await page.goto(`${server.url}/?token=${server.token}#dir=${encodeURIComponent(server.home)}`);
+  await page.getByRole('button', { name: '♪ pulses.wav' }).dblclick();
+  await expect(page.getByLabel('Waveform pulses.wav')).toBeVisible();
+
+  // The coefficient plot of the RIR panel, zoomed 256 times around its middle: 32 samples across, about 20 px each.
+  // Its zero line is at half the height and +1 at 0.5 - 1 / 2.2 of it, so the row of amplitude 0.25 is halfway up the stem.
+  await page.getByTitle('RIR', { exact: true }).click();
+  const zoomIn = page.getByRole('button', { name: 'Zoom in on arrival samples' });
+  for (let i = 0; i < 8; i++) await zoomIn.click();
+  await expect(page.getByText('Raw samples', { exact: true })).toBeVisible();
+  await expectStem(page.getByLabel('Signed coefficient plot').locator('canvas'), 0.5 - 0.25 / 2.2);
+
+  // The lane shows the samples as a line in W; switching to I redraws them as stems. Its zero line is at half the height
+  // and one unit is 0.45 of it.
+  const modes = page.locator('.lane .view-modes');
+  await modes.getByRole('button', { name: 'W', exact: true }).click();
+  const samples = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith('/waveform') && !url.searchParams.has('channel') && Number(url.searchParams.get('t1')) - Number(url.searchParams.get('t0')) < 0.01 && response.ok();
+  });
+  await page.keyboard.press('0');
+  for (let i = 0; i < 8; i++) await page.keyboard.press('=');
+  await samples;
+  await modes.getByRole('button', { name: 'I', exact: true }).click();
+  await page.getByRole('button', { name: 'h[τ]', exact: true }).click();
+  await expectStem(page.getByLabel('Waveform pulses.wav'), 0.5 - 0.25 * 0.45);
+});
+
+test('impulse detail opens at the direct arrival with sample and delay ticks and restores the waveform span', async ({ page, server }) => {
+  const file = join(server.home, 'early.wav');
+  await writeFile(file, impulseResponse());
+  await page.goto(`${server.url}/?token=${server.token}#dir=${encodeURIComponent(server.home)}`);
+  await page.getByRole('button', { name: '♪ early.wav' }).dblclick();
+  const modes = page.locator('.view-modes');
+  await modes.getByText('W', { exact: true }).click();
+  await page.keyboard.press('0');
+  const extent = page.locator('.overview-box');
+  await expect.poll(() => extent.evaluate((e: HTMLElement) => parseFloat(e.style.width))).toBeCloseTo(100, 2);
+  const original = await page.locator('.timeline span').allTextContents();
+  await modes.getByText('I', { exact: true }).click();
+  const axis = page.locator('.wave .impulse-axis');
+  const sample = axis.getByText('τ 240', { exact: true });
+  await expect(sample).toBeVisible();
+  await expect(axis.getByText('5.000 ms', { exact: true })).toBeVisible();
+  // Read the displayed bounds directly. CSS serializes the overview percentage with six significant digits.
+  const extentMs = async () => {
+    const bounds = (await page.locator('.timeline span').allTextContents()).map(parseFloat);
+    return bounds[bounds.length - 1] - bounds[0];
+  };
+  await expect(page.locator('.timeline span')).toHaveText(['4.000 ms', '4.400 ms', '4.800 ms', '5.200 ms', '5.600 ms', '6.000 ms']);
+  await expect.poll(extentMs).toBeLessThanOrEqual(2);
+  await sample.click();
+  await expect(axis.locator('.at-sample')).toContainText('τ 240');
+  await expect(axis.locator('.at-sample')).toContainText('5.000 ms');
+  await expect(page.locator('.impulse-reading')).toContainText('−3.52 dB');
+  await expect(page.locator('.impulse-reading')).toContainText('0.5');
+  for (let i = 0; i < 6; i++) await page.keyboard.press('-');
+  await expect.poll(extentMs).toBeCloseTo(20, 2);
+  await page.locator('.wave').dispatchEvent('wheel', { ctrlKey: true, deltaY: 5000, clientX: 500 });
+  await expect.poll(extentMs).toBeCloseTo(20, 2);
+  await expect(page.locator('.impulse-reading')).toContainText('−3.52 dB');
+  const readout = await page.locator('.impulse-reading').boundingBox();
+  const graph = await page.getByLabel('Waveform early.wav').boundingBox();
+  if (!readout || !graph) throw new Error('Missing impulse readout or canvas');
+  expect(readout.y + readout.height).toBeLessThanOrEqual(graph.y);
+  await page.getByTitle('RIR', { exact: true }).click();
+  const delay = page.locator('.rir-axis-grid .impulse-axis');
+  await expect(delay.getByText('τ 240', { exact: true })).toBeVisible();
+  await expect(delay.getByText('5.000 ms', { exact: true })).toBeVisible();
+  await modes.getByText('W', { exact: true }).click();
+  await expect(axis).toHaveCount(0);
+  await expect(page.locator('.timeline span')).toHaveText(original);
 });
