@@ -3,7 +3,6 @@
 import math
 import re
 import secrets
-import traceback
 from asyncio import TimerHandle, get_running_loop
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -18,11 +17,9 @@ from zipfile import BadZipFile
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, ValidationError, model_validator
 from scipy.signal import get_window, resample_poly
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import vsr.api as api
 from vsr.analyzers.registry import Registry
@@ -48,6 +45,7 @@ from vsr.io.tensors import (
     tensor_tree,
 )
 from vsr.presets import preset_definitions, resolve_preset
+from vsr.server.base import create_base, register_static
 from vsr.server.routes_analysis import EqPreview, check_bands, register_analysis
 from vsr.server.routes_analyzers import register_analyzers
 from vsr.server.routes_datasets import register_datasets
@@ -196,7 +194,7 @@ def create_app(
                     launch.timer.cancel()
             pending_opens.clear()
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app = create_base(lambda: [token], lifespan)
     config = load_config()
     analyzers = Registry(config["plugin_dirs"])
     cache_bytes = config["cache_bytes"]
@@ -216,41 +214,6 @@ def create_app(
     connections = Connections()
     app.state.settings = select_device(device)
     api._device = app.state.settings["compute_device"]
-
-    @app.middleware("http")
-    async def authenticate(request: Request, call_next):
-        if (
-            request.url.path == "/api" or request.url.path.startswith("/api/")
-        ) and request.headers.get("Authorization") != f"Bearer {token}":
-            return JSONResponse(
-                {"error": "Unauthorized", "detail": "Invalid or missing token", "traceback": None},
-                status_code=401,
-            )
-        return await call_next(request)
-
-    @app.exception_handler(StarletteHTTPException)
-    async def http_error(request: Request, exc: StarletteHTTPException):
-        return JSONResponse(
-            {"error": "HTTP error", "detail": str(exc.detail), "traceback": None},
-            status_code=exc.status_code,
-        )
-
-    @app.exception_handler(RequestValidationError)
-    async def validation_error(request: Request, exc: RequestValidationError):
-        return JSONResponse(
-            {"error": "Validation error", "detail": str(exc), "traceback": None}, status_code=422
-        )
-
-    @app.exception_handler(Exception)
-    async def unexpected_error(request: Request, exc: Exception):
-        return JSONResponse(
-            {
-                "error": type(exc).__name__,
-                "detail": str(exc),
-                "traceback": "".join(traceback.format_exception(exc)),
-            },
-            status_code=500,
-        )
 
     def find(lane_id: str) -> Lane:
         for lane in session.lanes:
@@ -760,13 +723,6 @@ def create_app(
         except WebSocketDisconnect:
             connections.clients.discard(socket)
 
-    web = Path(__file__).resolve().parents[1] / "web"
-
-    @app.get("/{path:path}")
-    async def static(path: str):
-        target = (web / path).resolve()
-        if not target.is_relative_to(web) or not target.is_file():
-            target = web / "index.html"
-        return FileResponse(target)
+    register_static(app)
 
     return app

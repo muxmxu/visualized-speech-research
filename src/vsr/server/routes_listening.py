@@ -1,8 +1,10 @@
 """Local comparison player. Browsing and auditioning never publish editor lanes."""
 
+import json
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
 import torch
 from fastapi import HTTPException, Response
 from fastapi.concurrency import run_in_threadpool
@@ -33,18 +35,25 @@ def checked(fn, *args):
         raise HTTPException(422, str(exc)) from exc
 
 
+def finite(value):
+    """Null for NaN and Infinity: manifests may hold them, browsers reject them in JSON."""
+    return json.loads(json.dumps(value), parse_constant=lambda _: None)
+
+
 def describe(root):
     comparison, manifest = read_pack(root)
-    return {
-        "config": comparison.model_dump(),
-        "scenes": [s.model_dump(exclude={"tracks"}) for s in manifest.scenes],
-        "arms": manifest.arms,
-        "base_hash": manifest.frozen_bss_sha256,
-    }
+    return finite(
+        {
+            "config": comparison.model_dump(),
+            "scenes": [s.model_dump(exclude={"tracks"}) for s in manifest.scenes],
+            "arms": manifest.arms,
+            "base_hash": manifest.frozen_bss_sha256,
+            "extra": manifest.model_extra,
+        }
+    )
 
 
-def scene_data(body, mode):
-    root = Path(body.path).expanduser().resolve()
+def scene_data(root, body, mode):
     comparison, manifest = read_pack(root)
     if body.scene >= len(manifest.scenes):
         raise ValueError("Unknown listening scene")
@@ -65,7 +74,8 @@ def scene_data(body, mode):
         return encode_frame(grids, {"high": high})
     arrays, info = {}, []
     for i, ((path, c), (data, sr)) in enumerate(zip(rows, tracks, strict=True)):
-        arrays[f"audio{i}"] = data
+        # Exact: verified_audio accepts PCM16 only and reads it as int16 / 32768.
+        arrays[f"audio{i}"] = (data * 32768).astype(np.int16)
         arrays[f"peaks{i}"] = envelope(data)
         record = scene.tracks[c.id]
         info.append(
@@ -74,39 +84,51 @@ def scene_data(body, mode):
                 "file": path.relative_to(root).as_posix(),
                 "sha256": record if isinstance(record, str) else record.sha256,
                 "source": None if isinstance(record, str) else record.source,
+                "extra": {} if isinstance(record, str) else record.model_extra,
             }
         )
-    return encode_frame(arrays, {"tracks": info})
+    return encode_frame(arrays, finite({"tracks": info}))
 
 
-def register_listening(app, session, heavy, connections):
-    @app.post("/api/listening/catalog")
-    def library(body: Location):
-        return checked(catalog, Path(body.path).expanduser().resolve())
+def register_reading(app, heavy, locate):
+    """The read-only routes. `locate` turns the requested path into a pack directory."""
 
     @app.post("/api/listening/pack")
     def pack(body: Location):
-        return checked(describe, Path(body.path).expanduser().resolve())
+        return checked(describe, locate(body.path))
 
     @app.post("/api/listening/scene")
     def audio(body: SceneRequest):
         return Response(
-            checked(scene_data, body, "audio"),
+            checked(scene_data, locate(body.path), body, "audio"),
             media_type="application/octet-stream",
             headers={"Cache-Control": "no-store"},
         )
 
     @app.post("/api/listening/spectra")
     def spectra(body: SceneRequest):
+        root = locate(body.path)
         with heavy:
-            payload = checked(scene_data, body, "spectra")
+            payload = checked(scene_data, root, body, "spectra")
         return Response(
             payload, media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
         )
 
+
+def resolved(path: str) -> Path:
+    return Path(path).expanduser().resolve()
+
+
+def register_listening(app, session, heavy, connections):
+    @app.post("/api/listening/catalog")
+    def library(body: Location):
+        return checked(catalog, resolved(body.path))
+
+    register_reading(app, heavy, resolved)
+
     @app.post("/api/listening/edit")
     async def edit(body: ImportRequest):
-        lanes = await run_in_threadpool(checked, scene_data, body, "edit")
+        lanes = await run_in_threadpool(checked, scene_data, resolved(body.path), body, "edit")
         with session.lock:
             # Prefer the topmost open copy. Its edits and history belong to its lane ID.
             opened = {}

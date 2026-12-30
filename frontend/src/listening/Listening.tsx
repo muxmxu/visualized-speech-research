@@ -1,18 +1,19 @@
-import { LanguageSwitch, useText } from '../language';
-import { useEffect, useRef, useState } from 'react';
+import { LanguageSwitch, useLanguage, useText } from '../language';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   IconArrowLeft, IconChevronLeft, IconChevronRight, IconHeadphones, IconFolderOpen, IconPlayerPlayFilled,
   IconPlayerPauseFilled, IconRepeat, IconVolume, IconVolumeOff, IconWaveSine, IconX, IconSearch, IconPlayerSkipBack,
 } from '@tabler/icons-react';
-import { body, json } from '../api/client';
-import { choosePair, limitSelection, loadScene, loadSpectra, moveRange,
-  type Pair, type Interval, type Pack, type PackChoice, type Track, type Spectra } from './model';
+import { ApiError, body, json } from '../api/client';
+import { choosePair, factKeys, isRecord, limitSelection, loadScene, loadSpectra, moveRange, probe, zoomRange,
+  type Pair, type Interval, type Pack, type PackChoice, type Scene, type Track, type Spectra } from './model';
 import { Axis, gradient, Plot, Scale, Spectrogram, Wave } from './Plots';
 import { ListeningPlayer } from './player';
 import './listening.css';
 
 type Import = { path: string; scene: number; indices: number[] };
-type Settings = { visible: boolean; edit: (spec: Import, at: number, interval: Interval, loop: boolean) => void; busy: boolean };
+// `edit` and `close` are absent on the shared read-only page.
+type Settings = { visible: boolean; edit?: (spec: Import, at: number, interval: Interval, loop: boolean) => void; busy?: boolean };
 const number = (n: number) => String(n+1).padStart(2,'0');
 const seconds = (t: number) => t.toFixed(3) + ' s';
 const hz = (f: number) => f >= 1000 ? Number((f / 1000).toFixed(2)) + 'k' : Math.round(f);
@@ -23,7 +24,7 @@ const readable = (v: unknown): string => {
 };
 
 function useLoad<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
-  const [state, setState] = useState<{ key: string; data?: T; error?: string }>();
+  const [state, setState] = useState<{ key: string; data?: T; error?: string; status?: number }>();
   const fn = useRef(load); fn.current = load;
   useEffect(() => {
     if (!key) return;
@@ -31,7 +32,7 @@ function useLoad<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
     void fn.current(controller.signal).then(data => {
       if (!controller.signal.aborted) setState({key, data});
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setState({key, error: String(error)});
+      if (!controller.signal.aborted) setState({key, error: String(error), status: error instanceof ApiError ? error.status : undefined});
     });
     return () => controller.abort();
   }, [key]);
@@ -43,52 +44,128 @@ function Loading({ error, label }: { error?: string; label: string }) {
   return <div className="lr-loading" role="status">{error ? t('Could not load')+' · '+error : label+'…'}</div>;
 }
 
-export function Listening({ initial, close, ...settings }: Settings & { initial: string; close: () => void }) {
+export function Listening({ initial, close, ...settings }: Settings & { initial: string; close?: () => void }) {
   const t = useText('zh');
-  const [path,setPath] = useState(() => initial || localStorage.getItem('vsr-listening-root') || '');
+  const language = useLanguage() ?? 'zh';
+  const shared = !close;
+  const [path,setPath] = useState(() => initial || (shared ? '' : localStorage.getItem('vsr-listening-root') ?? ''));
   const [root,setRoot] = useState(path);
   const [pick,setPick] = useState(!path);
-  const [target,setTarget] = useState('');
+  const [target,setTarget] = useState(shared ? initial : '');
   const [search,setSearch] = useState('');
-  const library = useLoad<PackChoice[]>(root, signal => json('/listening/catalog',{...body({path:root}),signal}));
+  const library = useLoad<PackChoice[]>(shared ? 'shared' : root, signal => json('/listening/catalog',shared ? {signal} : {...body({path:root}),signal}));
   const choices = library?.data;
   const current = choices?.find(p => p.root === target) ?? choices?.[0];
-  const source = current?.root ?? '';
+  // The shared page opens a linked pack without waiting for the catalog, which queries other nodes.
+  const source = shared ? target : current?.root ?? '';
+  const name = shared ? source.slice(source.lastIndexOf('/')+1) : current?.name ?? '';
+  const choice = shared ? {root:source,name} : current;
   const metadata = useLoad<Pack>(source, signal => json('/listening/pack',{...body({path:source}),signal}));
-  useEffect(() => { if (choices) localStorage.setItem('vsr-listening-root',root); }, [choices,root]);
-  return <div className="listen-room" hidden={!settings.visible}>
+  const unshared = metadata?.status === 404;
+  const nodes = new Set(choices?.flatMap(p => p.node ?? [])).size;
+  const count = choices?.filter(p => !p.error).length ?? 0;
+  const title = metadata?.data ? metadata.data.config.title || name : '';
+  useEffect(() => { if (choices && !shared) localStorage.setItem('vsr-listening-root',root); }, [choices,root,shared]);
+  useEffect(() => {
+    if (!title || !settings.visible) return;
+    const previous = document.title;
+    document.title = title;
+    return () => { document.title = previous; };
+  }, [title,settings.visible]);
+  function open(choice: PackChoice) {
+    if (choice.url) { location.assign(choice.url); return; }
+    setTarget(choice.root); setPick(false);
+    if (shared) history.replaceState(null,'','#'+new URLSearchParams({listen:choice.root}).toString());
+  }
+  return <div className="listen-room" hidden={!settings.visible} lang={language === 'zh' ? 'zh-CN' : 'en'}>
     <nav><div className="lr-wrap lr-nav">
       <div className="lr-brand"><IconHeadphones size={25}/> {t('Listening comparison')} <span>VSR</span></div>
       <div className="lr-tools">
         <LanguageSwitch initial="zh" />
-        <button onClick={() => setPick(!pick)} aria-expanded={pick}><IconFolderOpen size={17}/>{t('Packs')}{choices && choices.length>1 && ' · '+choices.length}</button>
-        <button form="lr-workbench" type="submit" disabled={settings.busy}
+        <button onClick={() => setPick(!pick)} aria-expanded={pick}><IconFolderOpen size={17}/>{t('Packs')}{count>1 && ' · '+count}</button>
+        {close && <button form="lr-workbench" type="submit" disabled={settings.busy}
           onClick={event => { if (!event.currentTarget.form) close(); }}>
           <IconArrowLeft size={16}/>{t('Workbench')}
-        </button>
+        </button>}
       </div>
     </div></nav>
     <div className="lr-wrap">
-      {(pick || library?.error) && <div className="lr-card lr-library">
-        <form onSubmit={e => {
+      {(pick || unshared || (!shared && library?.error)) && <div className="lr-card lr-library">
+        {!shared && <form onSubmit={e => {
           e.preventDefault(); setTarget(''); setRoot(path.trim()); setSearch(''); setPick(false);
         }}>
           <input placeholder={t('Paste a pack, manifest.json, scene directory or WAV path')} aria-label={t('Pack path')} value={path} onChange={e=>setPath(e.target.value)}/>
           <button className="lr-primary" disabled={!path.trim()}>{t('Open')}</button>
-        </form>
-        {choices && choices.length > 1 && <>
+        </form>}
+        {shared && !choices && <Loading error={library?.error} label={t('Reading pack list')}/>}
+        {shared && choices?.length === 0 && <p>{t('No packs are shared yet.')}</p>}
+        {choices && choices.length > (shared ? 0 : 1) && <>
           <div className="lr-filter"><IconSearch size={16}/><input aria-label={t('Search packs')} placeholder={t('Filter by name')} value={search} onChange={e=>setSearch(e.target.value)}/></div>
           <div className="lr-pack-list">{choices.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())).map(p=>
-            <button key={p.root} title={p.root} aria-pressed={p.root===source}
-              onClick={() => { setTarget(p.root); setPick(false); }}>{p.name}</button>)}</div>
+            <button key={(p.url ?? p.root)+p.name} title={p.error ?? p.root} disabled={!!p.error} aria-pressed={!p.url && p.root===source}
+              onClick={() => open(p)}>{p.name}{nodes>1 && p.node && <small> · {p.node}</small>}{p.error && <small> · {t('Unreachable')}</small>}</button>)}</div>
         </>}
       </div>}
-      {!root && <div className="lr-empty"><IconWaveSine size={52}/><h1>{t('Open a listening pack')}</h1>
+      {!shared && !root && <div className="lr-empty"><IconWaveSine size={52}/><h1>{t('Open a listening pack')}</h1>
         <p>{t('Choose a folder containing manifest.json or double-click comparison.toml in the workbench Files panel.')}</p></div>}
-      {root && (metadata?.data && current ? <Comparison key={root+source} choice={current} pack={metadata.data} {...settings} visible={settings.visible && !pick}/>
-        : <Loading error={library?.error ?? metadata?.error} label={t('Reading pack')}/>)}
+      {(shared ? source : root) && (unshared ? <div className="lr-empty" role="status">{t('This pack is not shared')}</div>
+        : metadata?.data && choice ? <Comparison key={root+source} choice={choice} pack={metadata.data} {...settings} visible={settings.visible && !pick}/>
+        : <Loading error={(shared ? undefined : library?.error) ?? metadata?.error} label={t('Reading pack')}/>)}
     </div>
   </div>;
+}
+
+function Block({ title, children }: { title: string; children: ReactNode }) {
+  return <section><h2>{title}</h2>{children}</section>;
+}
+
+function Fields({ label, fields }: { label: string; fields: Record<string, unknown> }) {
+  const entries = Object.entries(fields);
+  return entries.length > 0 && <><strong>{label}</strong>{entries.map(([key,value])=><p key={key}>{key+'  '+readable(value)}</p>)}</>;
+}
+
+const sceneKeys = ['dir','sample_id','r','speakers','info'];
+function Details({ pack, scene, tracks }: { pack: Pack; scene: Scene; tracks?: Track[] }) {
+  const t = useText('zh');
+  const {config,arms,extra} = pack;
+  const keys = factKeys(config.conditions);
+  const label = (id: string) => config.conditions.find(c=>c.id===id)?.label ?? id;
+  return <details className="lr-card lr-details">
+    <summary>{t('Experiment details and sources')}</summary>
+    <div>
+      {config.context && <Block title={t('Background')}><p>{config.context}</p></Block>}
+      {config.common && <Block title={t('Held constant')}><p>{config.common}</p></Block>}
+      <Block title={t('Conditions')}>
+        <p>{config.caption}</p>
+        {config.conditions.map(c=><div key={c.id}><strong>{c.label}</strong><p>{c.note} {c.description}</p>
+          {!isRecord(c.facts) && <p>{readable(c.facts)}</p>}</div>)}
+        {keys.length > 0 && <div className="lr-facts"><table>
+          <thead><tr><td/>{config.conditions.map(c=><th key={c.id} scope="col">{c.label}</th>)}</tr></thead>
+          <tbody>{keys.map(key=><tr key={key}><th scope="row">{key}</th>{config.conditions.map(c=>
+            <td key={c.id}>{(isRecord(c.facts) && readable(c.facts[key])) || t('Unknown')}</td>)}</tr>)}</tbody>
+        </table></div>}
+      </Block>
+      {config.comparisons.length > 0 && <Block title={t('Comparisons')}>{config.comparisons.map((item,i)=>
+        <div key={i}><strong>{item.title}</strong><p>{item.body}</p></div>)}</Block>}
+      {config.sections.map((item,i)=><Block key={i} title={item.title}>{item.items.map((s,j)=><p key={j}>{s}</p>)}</Block>)}
+      <Block title={t('Scene selection')}><p>{config.selection}</p><p>{readable(scene.speakers)} {scene.info}</p></Block>
+      {config.format && <Block title={t('Audio format')}><p>{config.format}</p></Block>}
+      <Block title={t('Provenance')}>
+        <p>{config.provenance}</p>
+        {isRecord(arms) ? Object.entries(arms).map(([id,value])=><div key={id}><strong>{label(id)}</strong><p>{readable(value)}</p></div>)
+          : <p>{readable(arms)}</p>}
+        {pack.base_hash && <p>{t('Frozen BSS')} SHA-256  {pack.base_hash}</p>}
+        {tracks?.map((track,i)=><div key={track.file}><strong>{config.conditions[i].label} · {track.file}</strong>
+          <p>{track.channels} {t('ch')} · {track.sr} Hz · {track.frames} {t('samples')}</p><p>{readable(track.source)}</p>
+          <small>{track.sha256 ? 'SHA-256  '+track.sha256 : t('No file digest provided')}</small></div>)}
+      </Block>
+      <details><summary>{t('Other manifest records')}</summary>
+        <Fields label={t('Manifest')} fields={extra}/>
+        <Fields label={t('Current scene')} fields={Object.fromEntries(Object.entries(scene).filter(([key])=>!sceneKeys.includes(key)))}/>
+        {tracks?.map((track,i)=><Fields key={track.file} label={config.conditions[i].label} fields={track.extra}/>)}
+      </details>
+    </div>
+  </details>;
 }
 
 type Pick = { active:number; pair:Pair; dual:boolean; showSpectrum:boolean };
@@ -141,21 +218,7 @@ function Comparison({ choice, pack, ...settings }: Settings & { choice:PackChoic
             pick={pick} setPick={setPick} step={step} gain={gain} muted={muted} setGain={setGain} setMuted={setMuted}/> :
             <Loading error={data?.error} label={t('Loading scene')}/>}
         </div>
-        <details className="lr-card lr-details">
-          <summary>{t('Experiment details and sources')}</summary>
-          <div>
-            <p>{config.context}</p><p>{config.common}</p>
-            <p>{readable(scene.speakers)} {scene.info}</p>
-            {config.conditions.map(c=><section key={c.id}><strong>{c.label}</strong><p>{c.note} {c.description}</p><p>{readable(c.facts)}</p></section>)}
-            {config.comparisons.map((item,i)=><section key={i}><strong>{item.title}</strong><p>{item.body}</p></section>)}
-            {config.sections.map((item,i)=><section key={i}><strong>{item.title}</strong>{item.items.map((s,j)=><p key={j}>{s}</p>)}</section>)}
-            <p>{config.selection}</p><p>{config.format}</p><p>{config.caption}</p><p>{config.provenance}</p>
-            <p>{readable(pack.arms)}</p><p>{pack.base_hash}</p>
-            {data?.data?.map((track,i)=><section key={track.file}><strong>{config.conditions[i].label} · {track.file}</strong>
-              <p>{track.channels} {t('ch')} · {track.sr} Hz · {track.frames} {t('samples')}</p><p>{readable(track.source)}</p>
-              <small>{track.sha256 ? 'SHA-256  '+track.sha256 : t('No file digest provided')}</small></section>)}
-          </div>
-        </details>
+        <Details pack={pack} scene={scene} tracks={data?.data}/>
       </main>
     </div>
   </>;
@@ -173,6 +236,7 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
   const [time,setTime] = useState<Pair>([0,extent]);
   const [frequency,setFrequency] = useState<Pair>([0,maxHz]);
   const [hover,setHover] = useState<number | null>(null);
+  const [pointed,setPointed] = useState<{ y: number; channels: number } | null>(null);
   const [region,setRegion] = useState<Interval>(null);
   const [loop,setLoop] = useState(false);
   const [position,setPosition] = useState(0);
@@ -197,11 +261,11 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
   function pause() {
     setPosition(now()); player.current?.stop(); setPlaying(false);
   }
-  function openWorkbench() {
+  function openWorkbench(send: NonNullable<Settings['edit']>) {
     const indices=dual?[active,pair[0]===active?pair[1]:pair[0]]:[active];
     const at=now();
     pause();
-    edit({path,scene:index,indices},at,region,loop);
+    send({path,scene:index,indices},at,region,loop);
   }
   function toggle() { if (playing) pause(); else play(active); }
   function seek(at:number) {
@@ -276,6 +340,7 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
     if(row.top<bounds.top) list.scrollTop+=row.top-bounds.top;
     else if(row.bottom>bounds.bottom) list.scrollTop+=row.bottom-bounds.bottom;
   },[active,dual]);
+  const reading=hover!==null && pointed ? probe(pointed.y,pointed.channels,frequency) : null;
   const swatch=(i:number)=>i===active?'#008474':'#9aaeb6';
   return <>
     <div className="lr-transport">
@@ -312,21 +377,22 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
         </div>;
       })}</div>
     </div>
-    <form id="lr-workbench" className="lr-bottom" onSubmit={event=>{ event.preventDefault(); openWorkbench(); }}>
+    <form id="lr-workbench" className="lr-bottom" onSubmit={edit && (event=>{ event.preventDefault(); openWorkbench(edit); })}>
       <span title={conditions[active].note}>{t('Current')} · {conditions[active].label}</span>
       <button type="button" aria-expanded={help} onClick={()=>setHelp(!help)}>{t('Shortcuts')}</button>
-      <button type="submit" disabled={busy}>{dual?t('Edit A/B'):t('Edit current audio')} ↗</button>
+      {edit && <button type="submit" disabled={busy}>{dual?t('Edit A/B'):t('Edit current audio')} ↗</button>}
     </form>
-    {help && <p className="lr-hint">{t('Space play or pause · 1–9 select condition · A / B compare · ↑ ↓ change scene · ← → skip one second · Drag to loop · Esc clear · M mute · L loop')}</p>}
+    {help && <p className="lr-hint">{t('Space play or pause · 1–9 select condition · A / B compare · ↑ ↓ change scene · ← → skip one second · Drag to loop · Esc clear · M mute · L loop')} · {t('On the spectrogram, ⌘/Ctrl + wheel zooms time and Shift + wheel zooms frequency')}</p>}
     {showSpectrum && <section className="lr-spectrum">
       <div className="lr-spec-tools">
         <Scale label={t('Time')} extent={extent} range={time} change={setTime}/>
-        <Scale label={t('Frequency')} extent={maxHz} range={frequency} change={setFrequency}/>
+        <Scale label={t('Frequency')} extent={maxHz} range={frequency} change={setFrequency} anchor={0}/>
         <button disabled={!region} onClick={()=>{ if(region) setTime(region); }}>{t('Zoom to selection')}</button>
         <button onClick={()=>{setTime([0,extent]); setFrequency([0,maxHz]);}}>{t('Reset view')}</button>
       </div>
       {spectra?.data ? <>
-        <div className="lr-spec-key"><span>{hover===null?t('Shift + drag to pan'):seconds(hover)}</span>
+        <div className="lr-spec-key"><span className="lr-reading">{hover===null?t('Shift + drag to pan'):seconds(hover)}
+          {reading && ' · '+hz(reading.hz)+' Hz · '+reading.channel}</span>
           <span>{spectra.data.high-80} <i style={{background:gradient}}/> {spectra.data.high} dBFS</span>
         </div>
         {focus.map((i,k)=>{
@@ -338,7 +404,11 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
             <div className="lr-grid">
               <div className="lr-freq">{Array.from({length:track.channels},(_,c)=>
                 <span key={c}>{hz(frequency[1])}<b>{track.channels===1?'Mono':c?'R':'L'}</b>{hz(frequency[0])}</span>)}</div>
-              <Plot {...plotProps} range={time} label={t('Spectrogram') + ' '+conditions[i].label} choose={(t,end)=>select(i,t,end)} pan={(x,y)=>{
+              <Plot {...plotProps} range={time} label={t('Spectrogram')+' '+conditions[i].label} choose={(t,end)=>select(i,t,end)}
+                onHover={(t,y)=>{ setHover(t); setPointed(t===null?null:{y,channels:track.channels}); }}
+                zoom={(vertical,factor,anchor)=>vertical ? setFrequency(old=>zoomRange(old,maxHz,factor,0))
+                  : setTime(old=>zoomRange(old,extent,factor,anchor))}
+                pan={(x,y)=>{
                 setTime(old=>moveRange(old,extent,(old[1]-old[0])*x));
                 setFrequency(old=>moveRange(old,maxHz,(old[1]-old[0])*y));
               }}>

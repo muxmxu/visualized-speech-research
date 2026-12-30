@@ -1,11 +1,12 @@
 """Read research-listening metadata without importing the page generator."""
 
 import hashlib
+import os
 import tomllib
 from pathlib import Path
 
 import soundfile as sf
-from pydantic import AliasChoices, BaseModel, Field, JsonValue, ValidationError
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 
 class Condition(BaseModel):
@@ -37,6 +38,7 @@ class Comparison(BaseModel):
 
 
 class Track(BaseModel):
+    model_config = ConfigDict(extra="allow")
     file: str | None = None
     path: str | None = None
     sha256: str | None = None
@@ -50,6 +52,7 @@ class Track(BaseModel):
 
 
 class Scene(BaseModel):
+    model_config = ConfigDict(extra="allow")
     dir: str
     sample_id: str = Field("", validation_alias=AliasChoices("sample_id", "sid"))
     r: float | str | None = None
@@ -59,6 +62,7 @@ class Scene(BaseModel):
 
 
 class Manifest(BaseModel):
+    model_config = ConfigDict(extra="allow")
     scenes: list[Scene] = Field(min_length=1)
     arms: JsonValue = None
     frozen_bss_sha256: str | None = None
@@ -108,6 +112,12 @@ def is_pack(root: Path) -> bool:
     return len(contents.scenes[0].tracks) >= 2
 
 
+def metadata_stat(root: Path) -> os.stat_result:
+    """When a pack last changed: its comparison.toml, or manifest.json without one."""
+    config = root / "comparison.toml"
+    return (config if config.is_file() else root / "manifest.json").stat()
+
+
 def pack_roots(source: Path) -> list[Path]:
     if is_pack(source):
         return [source]
@@ -123,12 +133,7 @@ def pack_roots(source: Path) -> list[Path]:
         for p in source.glob(pattern)
         if p.resolve() == p and is_pack(p.parent)
     }
-
-    def modified(root):
-        config = root / "comparison.toml"
-        return (config if config.is_file() else root / "manifest.json").stat().st_mtime_ns
-
-    return sorted(roots, key=modified, reverse=True)
+    return sorted(roots, key=lambda root: metadata_stat(root).st_mtime_ns, reverse=True)
 
 
 def catalog(source: Path) -> list[dict]:
@@ -163,6 +168,17 @@ def catalog(source: Path) -> list[dict]:
     if not roots:
         raise ValueError("No listening packs with a scene manifest.json")
     return [{"root": str(root), "name": root.name} for root in roots]
+
+
+def verify_pack(root: Path) -> None:
+    """Check every track of every scene, as opening each scene would."""
+    comparison, manifest = read_pack(root)
+    for scene in manifest.scenes:
+        try:
+            for path, item in resolve_tracks(root, comparison.conditions, scene).items():
+                verified_audio(path, scene.tracks[item.id])
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ValueError(f"Scene {scene.dir}: {exc}") from exc
 
 
 def verified_audio(path: Path, raw: Track | str):

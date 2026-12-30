@@ -201,7 +201,7 @@ def test_listening_api_is_read_only_until_explicit_import(pack):
         arrays, header = decode_frame(client.post("/api/listening/scene", json=scene).content)
         assert arrays["audio0"].shape == (2, 800)
         assert arrays["audio1"].shape == (1, 1600)
-        np.testing.assert_array_equal(arrays["audio1"], -0.125)
+        np.testing.assert_array_equal(arrays["audio1"], -0.125 * 32768)
         assert header["tracks"][1]["sha256"] == digest
         grids, _ = decode_frame(client.post("/api/listening/spectra", json=scene).content)
         assert grids["0"].shape[0] == 2 and grids["1"].shape[0] == 1

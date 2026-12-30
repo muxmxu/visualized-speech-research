@@ -23,14 +23,42 @@ from vsr.io.tensors import TENSOR_EXTENSIONS
 from vsr.server.app import OPEN_LAUNCH_HEADER, create_app
 
 
+def base_url(runtime: dict) -> str:
+    host = runtime.get("host", "127.0.0.1")
+    return f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{runtime['port']}"
+
+
+def open_private(path: Path):
+    """Truncate and open a text file that only this user can read."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    return os.fdopen(fd, "w")
+
+
+def write_runtime(host: str, port: int, token: str) -> Path:
+    root = home()
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "runtime.json"
+    with open_private(path) as file:
+        json.dump(
+            {
+                "host": host,
+                "port": port,
+                "pid": os.getpid(),
+                "hostname": socket.gethostname(),
+                "token": token,
+            },
+            file,
+        )
+    return path
+
+
 def request(runtime: dict, path: str, data: dict | None = None, *, launch: str | None = None):
     body = json.dumps(data).encode() if data is not None else None
     headers = {"Authorization": f"Bearer {runtime['token']}", "Content-Type": "application/json"}
     if launch is not None:
         headers[OPEN_LAUNCH_HEADER] = launch
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{runtime['port']}/api/{path}", data=body, headers=headers
-    )
+    req = urllib.request.Request(f"{base_url(runtime)}/api/{path}", data=body, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(req, timeout=2) as response:
         return json.load(response)
@@ -102,19 +130,7 @@ def serve(
     listener.listen(128)
     actual_port = listener.getsockname()[1]
     token = secrets.token_urlsafe(32)
-    runtime = {
-        "port": actual_port,
-        "pid": os.getpid(),
-        "hostname": socket.gethostname(),
-        "token": token,
-    }
-    root = home()
-    root.mkdir(parents=True, exist_ok=True)
-    runtime_path = root / "runtime.json"
-    fd = os.open(runtime_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w") as file:
-        json.dump(runtime, file)
+    runtime_path = write_runtime(host, actual_port, token)
     if host == "0.0.0.0":
         print("Warning: server is accessible on all interfaces", flush=True)
     url = f"http://127.0.0.1:{5173 if dev else actual_port}/?token={token}"
@@ -215,7 +231,58 @@ def _scan(args: list[str]) -> None:
         parser.error(str(exc))
 
 
+def _listen(args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="vsr listen")
+    parser.add_argument(
+        "sources",
+        metavar="SOURCE",
+        nargs="*",
+        help="Listening pack, comparison.toml or research workspace; "
+        "with --host several, or links from other nodes",
+    )
+    parser.add_argument(
+        "--host", metavar="ADDRESS", help="Share read-only, in the background, on a private IPv4"
+    )
+    parser.add_argument("--port", type=int, help="Port for --host (default 8790)")
+    parser.add_argument("--stop", action="store_true", help="Stop the shared listening service")
+    options = parser.parse_intermixed_args(args)
+    shared = options.host is not None or options.stop
+    os.environ.setdefault("VSR_HOME", str(home() / ("share" if shared else "listening")))
+    if shared:
+        from vsr.server import share
+
+        try:
+            if not options.stop:
+                print(share.share(options.host, options.port, options.sources))
+            elif not share.stop():
+                print("The shared listening service is not running.")
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(str(exc))
+        return
+    if options.port is not None or len(options.sources) > 1:
+        parser.error("--port and more than one SOURCE need --host")
+    config = load_config()
+    target = str(Path(options.sources[0]).expanduser().resolve()) if options.sources else ""
+    runtime = running()
+    if runtime:
+        url = f"{base_url(runtime)}/?token={runtime['token']}"
+        open_browser(url + "#listen=" + quote(target, safe=""), None)
+    else:
+        serve(
+            "127.0.0.1",
+            config["port"],
+            False,
+            False,
+            config["compute_device"],
+            [],
+            fragment="#listen=" + quote(target, safe=""),
+        )
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["listen"]:
+        _listen(sys.argv[2:])
+        return
     if sys.argv[1:2] == ["scan"]:
         _scan(sys.argv[2:])
         return
@@ -223,9 +290,6 @@ def main() -> None:
         _install_skill(sys.argv[3:])
         return
     parser = argparse.ArgumentParser(prog="vsr")
-    listen = sys.argv[1:2] == ["listen"]
-    if listen:
-        os.environ.setdefault("VSR_HOME", str(home() / "listening"))
     config = load_config()
     if len(sys.argv) > 1 and sys.argv[1] == "serve":
         parser.add_argument("serve")
@@ -248,31 +312,6 @@ def main() -> None:
             [str(path) for path in paths],
             fragment=fragment,
         )
-        return
-    if listen:
-        parser.prog = "vsr listen"
-        parser.add_argument(
-            "path",
-            nargs="?",
-            type=Path,
-            help="Listening pack, comparison.toml or research workspace",
-        )
-        source = parser.parse_args(sys.argv[2:]).path
-        target = str(source.expanduser().resolve()) if source else ""
-        runtime = running()
-        if runtime:
-            url = f"http://127.0.0.1:{runtime['port']}/?token={runtime['token']}"
-            open_browser(url + "#listen=" + quote(target, safe=""), None)
-        else:
-            serve(
-                "127.0.0.1",
-                config["port"],
-                False,
-                False,
-                config["compute_device"],
-                [],
-                fragment="#listen=" + quote(target, safe=""),
-            )
         return
     parser.add_argument("--device", default=None)
     parser.add_argument(
@@ -300,11 +339,7 @@ def main() -> None:
             launch_id = request(runtime, "open", {"paths": resolved}, launch="stage")["launch_id"]
         elif paths:
             request(runtime, "open", {"paths": resolved})
-        open_browser(
-            f"http://127.0.0.1:{runtime['port']}/?token={runtime['token']}{fragment}",
-            launch_id,
-            page,
-        )
+        open_browser(f"{base_url(runtime)}/?token={runtime['token']}{fragment}", launch_id, page)
     else:
         launch_id = secrets.token_urlsafe(32) if has_tensor else None
         serve(

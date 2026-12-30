@@ -34,7 +34,7 @@ v1 不做（不实现，也不预留接口或配置）：效果器链与 VST / A
 ## 2. 使用场景与部署形态
 
 - A. 本机：Mac 上运行 `vsr`，Chrome 打开；录音、播放、分析都在本机。
-- B. 远程：数据与 GPU 在服务器上。服务器运行 `vsr serve`，本机执行 `ssh -L 8765:127.0.0.1:8765 server` 后用本机 Chrome 打开。播放在浏览器里，声音从本机发出；录音设备列表属于服务器（通常为空），UI 标明设备所在的主机名。
+- B. 远程：数据与 GPU 在服务器上。服务器运行 `vsr serve`，本机执行 `ssh -L 8765:127.0.0.1:8765 server` 后用本机 Chrome 打开。播放在浏览器里，声音从本机发出；录音设备列表属于服务器（通常为空），UI 标明设备所在的主机名。只需在另一台设备上试听服务器上的试听包时，服务器运行 `vsr listen --host`（§4），该设备的浏览器直接打开打印出的链接，不需要 SSH 隧道；声音从该设备发出，音频与计算留在服务器上。
 - C. 训练脚本 / notebook 里调用 `vsr.show(x, sr=...)`，tensor 出现在已打开的页面中。
 
 由此决定：**播放在浏览器（Web Audio），录音与 RIR 测量在后端（sounddevice / PortAudio）**。后端录音支持多通道、采样级的放录同步，也不经过浏览器的回声消除 / AGC。
@@ -83,18 +83,28 @@ CLI（入口 `vsr = vsr.cli:main`）：
 - macOS 可双击仓库根目录的 `VSR.command`，复用本地虚拟环境与构建产物。缺少环境时执行 `uv sync --frozen`，缺少前端或源码更新后执行 `npm run build`（首次使用以 `npm ci` 安装依赖）。
 - `vsr [paths...]`：若本机已有运行中的 server（`$VSR_HOME/runtime.json` 存在、pid 存活、`/api/ping` 可达），把 paths 交给它打开并打开浏览器；否则启动 server、打开浏览器、加载 paths。
 - `vsr listen [路径]` 直接打开对比试听。路径可为试听包目录、包内配置文件、试听目录、任务目录、agent_workspace 或项目根。macOS 下双击 `Listen.command` 进入同一模式。两种启动方式默认使用独立的 `~/.vsr/listening` 服务目录，显式 VSR_HOME 优先。浏览器按当前 origin 记住最近一次成功打开的目录。
+- `vsr listen --host ADDRESS [--port PORT] [SOURCE ...]` 启动或复用一个后台的只读试听服务，供其他设备使用；在 stdout 只打印一个链接后退出，不打开浏览器。`vsr listen --stop` 停止它并等进程结束（未完成的传输最多等 3 s），`share.json` 保留；未运行时说明后正常退出。二者的默认服务目录是 `~/.vsr/share`，显式 VSR_HOME 优先。
+  - ADDRESS 是本机的 IPv4 地址。端口默认 8790，不顺延（链接需要稳定），被占用时报错。已在运行的服务直接复用；地址不同，或显式给出的 `--port` 不同时报错，须先 `--stop`。
+  - SOURCE 是试听包目录、指向它的文件（comparison.toml、manifest.json、生成的 index.html 或 compare.html）、包内的场景目录或 WAV、按 §7 能从中发现试听包的目录（包括只有 manifest.json 的包），或另一节点的 `vsr listen --host` 打印的链接。指向单个试听包时先整包校验（条件 id 唯一、每个场景的音轨可解析、每个文件按 §7 的项目核对），任一不符则指出场景与原因，不登记、不启动。链接先读取一次对方的目录，不可达或未授权则报错，只保存 `http://host:port/#token=…`；同一 host:port 已登记时以新链接替换。
+  - 后台进程为 `python -m vsr.server.share ADDRESS PORT`，独立会话运行（启动它的 ssh 会话结束后继续运行），输出写入 `$VSR_HOME/server.log`（权限 0600，每次启动清空），60 s 内未应答 `/api/ping` 时报错并附日志末尾。前端未构建时 `--host` 直接报错。
+  - 链接为 `http://ADDRESS:PORT/#token=TOKEN`；只给出一个 SOURCE 且它指向单个试听包时追加 `&listen=<包的绝对路径>`。token 放在 fragment 中，不进入服务端日志。
 - `vsr 音频文件` 在工作台定位到文件及其目录。若 WAV 属于试听包，从工作台首次进入「试听」时选中对应场景与条件。`vsr 普通目录` 在 Files 中浏览该目录。`vsr 场景目录` 保留整组打开行为。对已有的本地生成页使用 `vsr 包目录/index.html` 或 `vsr 包目录/compare.html` 会分别打开原页面和首场景工作台。
 - `vsr 试听包目录`、`vsr 包目录/manifest.json`、`vsr 包目录/comparison.toml` 或传入按 §7 可发现试听包的项目目录时，在默认服务上直接打开 VSR 试听页。页面按清单动态生成，不写入包目录。启动地址通过 URL fragment 中的 `listen`、`dir` 或 `file` 传递编码后的绝对路径。
 - `vsr serve [路径] [--host 127.0.0.1] [--port 8765] [--no-browser] [--dev]`。可传入单个音频、目录或试听包。端口被占用时依次尝试后续 10 个端口。`--dev`：不打开浏览器，打印 Vite dev server 地址（带 token）。
 
 安全（不可省略）：
 
-- 默认只绑定 127.0.0.1。`--host 0.0.0.0` 时打印警告。
-- 启动时生成 token（`secrets.token_urlsafe(32)`），与 port、pid、hostname 一起写入 `$VSR_HOME/runtime.json`（权限 0600）。浏览器打开 `http://127.0.0.1:<port>/?token=<t>`；前端把 token 存入 sessionStorage 并从地址栏移除。之后所有 `/api` 请求带 `Authorization: Bearer <t>`，WS 用 `?token=`。缺少或错误 → 401。静态资源不需要 token。不发送 CORS 头。
+- 默认只绑定 127.0.0.1。`vsr serve --host 0.0.0.0` 时打印警告。
+- 启动时生成 token（`secrets.token_urlsafe(32)`），与 host、port、pid、hostname 一起写入 `$VSR_HOME/runtime.json`（权限 0600）。浏览器打开 `http://127.0.0.1:<port>/?token=<t>`；前端把 token 存入 sessionStorage 并从地址栏移除。之后所有 `/api` 请求带 `Authorization: Bearer <t>`，WS 用 `?token=`。缺少或错误 → 401。静态资源不需要 token。不发送 CORS 头。
+- CLI 按 runtime.json 的 `host` 连接运行中的 server；没有该字段的文件来自旧版本，按 127.0.0.1 处理。
+- 远程试听是独立的服务，与工作台不共用进程、端口、服务目录与 token。它只有 `GET /api/ping`、`GET /api/listening/catalog`、`POST /api/listening/{pack,scene,spectra}` 和静态文件：能列出、读取并播放已登记的试听包；没有编辑器、文件浏览、WebSocket、录音、插件，也不写试听包。当前目录之外的路径返回 404。计算固定在 CPU，不占训练节点的 GPU。不记访问日志。意外错误的 500 body 只说明发生了内部错误（静态资源不需要 token，body 中不能有路径），traceback 写入 server.log。
+  - 登记了其他节点时，入口节点的目录返回带该节点 token 的完整链接（浏览器直接从数据所在节点读取音频），因此持有入口链接即可试听全部已登记节点的试听包。
+- 地址规则：拒绝 `0.0.0.0` 与公网地址（`ipaddress` 的 `is_unspecified`、`is_global`），该服务不得从互联网访问；回环、私有网段与 100.64.0.0/10 可用。链路为 HTTP，加密由所在网络（如 VPN）提供。
+- 远程试听的链接 token 与登记的 SOURCE 保存在 `$VSR_HOME/share.json`（权限 0600，原子写入）。token 只生成一次，重启后链接仍有效；服务按请求读取它，删除该文件即作废旧链接。runtime.json 中是另一个每次启动新生成、不出现在链接里的 token，供本机 CLI 找到并停止服务。
 - `torch.load(..., weights_only=True, map_location="cpu")`、`np.load(..., allow_pickle=False)`，不提供关闭开关。
 - 保存文件：先写同目录临时文件，再 `os.replace`。只有用户显式 Save 时才写回原路径。
 
-所有本地状态都在 `VSR_HOME`（环境变量，默认 `~/.vsr`）下：`runtime.json`、`config.toml`、`plugins/`、`cache/`、`uploads/`、`recordings/`。测试与 e2e 一律把 `VSR_HOME` 指向临时目录。
+所有本地状态都在 `VSR_HOME`（环境变量，默认 `~/.vsr`）下：`runtime.json`、`share.json` 与 `server.log`（远程试听）、`config.toml`、`plugins/`、`cache/`、`uploads/`、`recordings/`。测试与 e2e 一律把 `VSR_HOME` 指向临时目录。
 
 配置 `$VSR_HOME/config.toml`（全部可选）：
 
@@ -200,7 +210,8 @@ Session 与文件：
 - `GET /fs/list?path=` → 目录项（name、is_dir、size、mtime），只列目录与支持的扩展名
 - `POST /listening/catalog {path}` 按配置更新时间从新到旧列出指定目录下的试听包。支持直接子目录、`listening/*`、`*/listening/*` 和 `agent_workspace/*/listening/*`。也可传单包或其 comparison.toml、manifest.json、index.html、compare.html。传入场景目录或包内 WAV 时，返回匹配的场景序号和 WAV 对应的条件序号。
 - `POST /listening/pack {path}` 读取包目录中的 manifest.json 和可选的 comparison.toml，返回比较问题、条件、场景及来源。至少两个条件。按 conditions 顺序将唯一的 id 与每个场景的 tracks 或 files 匹配。无配置时以第一场清单中的条件 ID 和顺序生成标签，沿用清单校验。旧清单的绝对路径只取文件名，在本地场景目录中定位。仅有清单时，若生产环境的相对 path 在包内不存在，也按本地场景和文件名定位。拒绝越界、symlink、重复文件与条件不匹配。
-- `POST /listening/scene {path, scene}` 按从零开始的序号读取当前场景的非空 mono 或 stereo PCM16 WAV，核对清单中提供的 SHA-256、采样率、声道、帧数和样本宽度。返回 framed PCM [C,N] 和峰值概览，附来源及采样率。`POST /listening/spectra` 参数相同，按需返回 framed u8 频谱和共用色标上限。读取错误返回 422，在试听区显示原因。
+- `POST /listening/scene {path, scene}` 按从零开始的序号读取当前场景的非空 mono 或 stereo PCM16 WAV，核对清单中提供的 SHA-256、采样率、声道、帧数和样本宽度。返回 framed i16 PCM [C,N]（源为 PCM16，无损；前端除以 32768）和峰值概览，附来源及采样率。清单中未识别的字段不丢弃：`pack` 把清单顶层的放在 `extra`，场景的留在各场景对象内；`scene` 把每条音轨的放在该音轨的 `extra`。清单中的 NaN 与 Infinity 以 null 给出。`POST /listening/spectra` 参数相同，按需返回 framed u8 频谱和共用色标上限。读取错误返回 422，在试听区显示原因。
+- 远程试听服务（§4）用 `GET /listening/catalog` 代替上述 POST：返回已登记试听包的 `{root, name, node, modified}`（`node` 为主机名），以及登记节点的同样条目，另带指向该节点该包的完整链接 `url`。全部节点按更新时间（comparison.toml 的，没有时取 manifest.json 的）从新到旧排列。节点并行查询、不经环境代理，3 s 内无应答、重定向（不跟随）或应答不是上述四个字段类型正确的条目列表的节点，在末尾给出 `{name: "host:port", error}`。`?local=1` 只返回本机的包，节点之间用它查询，互相登记不会循环。已不存在的来源目录跳过。音频由数据所在节点直接发给浏览器，不经登记它的节点中转。
 - `POST /listening/edit {path, scene, indices}` 核对后一次性将当前条件或一对不同的条件置于工作台顶部，按请求顺序返回 lanes。按本地 WAV 的完整路径复用已打开的第一条试听轨，保留编辑和撤销记录。当前条件排第一、取消静音并单独 Solo，保留其余轨道。试听来源只允许 Save As。
 - `POST /open {paths}` → 音频文件直接成为 lane；tensor 文件返回 `{needs_interpretation: true, path, tree}`（§10）
 
@@ -411,6 +422,8 @@ Human 的要求：UI 必须友好，交互可以直接照 Audition。
 - A/B 只显示两条，可用选择器替换或交换位置，按 A 或 B 切换。数字键选择组外条件时替换 B。展开频谱时按 L、R 或 Mono 显示当前条件或 A/B，时间和频率可分别缩放和平移，Shift 拖动平移。切换条件保留共同时间内的进度、选段与视窗，切换场景时保留条件选择并清空时间状态。
 - 「工作台」与底部编辑按钮共用同一操作。单条模式打开当前条件，A/B 模式打开两条并选中当前听的那一条。Files 定位到当前 WAV 的实际父目录并高亮文件，Lanes 显示对应轨道。没有打开试听包时可直接返回工作台。
 - 进入时暂停试听，将播放位置、时间选段和循环状态带入工作台。复用已编辑的轨道时，按当前时长限制范围，再加上轨道的时间偏移。保留可编辑的 label、说明 note 与独立的来源路径。返回试听时保留本轮场景和选段。
+- 浏览器标签页显示试听包标题，没有标题时用包名。详情按背景、共同条件、条件、比较、场景选择、音频格式、来源和各 section 的标题分块；对象形式的 `facts` 排成一张表（行是各条件键的并集，列是条件，缺项显示「未知」）；清单中的其他记录收在默认折叠的一栏。频谱悬停显示时间、频率与声道，⌘/Ctrl+滚轮缩放时间，Shift+滚轮缩放频率，普通滚轮仍滚动页面；频率按钮缩放时低频端不动。触屏上纵向滑动滚动页面，横向拖动选段。
+- 远程试听（§4）的页面只有试听：没有「工作台」「编辑」按钮和路径输入框，列表来自 `GET /listening/catalog`，多个节点时标节点名，点击其他节点的包直接打开该节点的链接，不可达节点显示「无法连接」。`#listen=` 指定打开的包，选包时更新它，刷新与书签回到同一个包；未分享的路径显示「这个试听包没有分享」，token 无效时显示「链接无效或已失效」。链接中的 token 存入 localStorage 并从地址栏移除。
 
 ## 10. Tensor 载入与推送
 
@@ -806,3 +819,5 @@ D67（2026-12-30）：按 Human 确认，V 和 Offset 共用会话撤销历史�
 D68（2026-12-30）：按 Human 要求，工作台与试听页顶部提供 EN / 中文切换。首次选择前沿用工作台英文、试听页中文的原有界面。选择后两页共用同一源的浏览器偏好，更新文案与面板标题。保留文件名、实验内容、插件输出和导出数据原文。
 
 D69（2026-12-30）：按 Human 要求，取代 §9.3 中悬停驱动频率分析的交互。悬停只更新状态栏。默认 Auto 在没有选区时跟随播放头，单击定位，暂停时可输入帧中心秒数，播放时每秒最多采样约 12 次。T 或 E 选区优先于播放头，默认 Welch，任一参与音轨的区间不足一窗时统一使用 Full 并显示实际方法与时间范围。手动 Frame 始终跟随播放头，手动 Welch / Full 取选区或整轨。立体声频谱单击选择声道，手动声道设置及 E 选框仍优先。见 §8.4 的计算与单位。
+
+D70（2026-12-30）：按 Human 的跨设备试听需求，增加只读的远程试听服务 `vsr listen --host` / `--stop`（§2、§4、§7、§9.8）。它与工作台分开，因为工作台的 token 可读任意路径、写文件、录音和执行插件。场景音频改以 i16 传输，清单中未识别的字段予以保留。

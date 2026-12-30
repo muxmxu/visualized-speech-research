@@ -566,6 +566,7 @@ test('palette changes do not upload spectral matrices', async ({ page, server })
 
 test('hover marks approximation and clears outside returned coverage and waveform', async ({ page, server }) => {
   await page.goto(`${server.url}/?token=${server.token}`);
+  await expect(page.locator('footer')).toBeVisible(); // the workbench is loaded on demand, after the load event
   const opened = await page.request.post(`${server.url}/api/open`, { headers: { Authorization: `Bearer ${server.token}` }, data: { paths: [server.audio] } }); expect(opened.ok()).toBe(true);
   await expect.poll(() => page.evaluate(() => Object.keys(window.__vsr_test.spectra()).length)).toBe(1);
   await page.keyboard.press('0');

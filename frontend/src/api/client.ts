@@ -14,7 +14,15 @@ if (bootstrap !== null) {
   params.delete('token');
   history.replaceState(null, '', location.pathname + (params.size ? `?${params}` : '') + location.hash);
 }
-export const token = sessionStorage.getItem('token') ?? '';
+// A shared listening link carries its token in the fragment, so it never reaches a server log.
+const fragment = new URLSearchParams(location.hash.slice(1));
+const shared = fragment.get('token');
+if (shared !== null) {
+  localStorage.setItem('vsr-share-token', shared);
+  fragment.delete('token');
+  history.replaceState(null, '', location.pathname + location.search + (fragment.size ? `#${fragment}` : ''));
+}
+export const token = sessionStorage.getItem('token') ?? localStorage.getItem('vsr-share-token') ?? '';
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }

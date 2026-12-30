@@ -1,5 +1,5 @@
 import { useLanguage, useText } from '../language';
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { FrameArray } from '../api/frame';
 import { colorLut } from '../render/colormap';
 import { moveRange, zoomRange, type Interval, type Pair, type Track } from './model';
@@ -29,11 +29,28 @@ export function Axis({ range }: { range: Pair }) {
     <span key={i}>{(range[0] + i * (range[1] - range[0]) / 5).toFixed(3)}{i === 5 ? ' s' : ''}</span>)}</div>;
 }
 
-export function Plot({ range, position, region, hover, onHover, choose, pan, children, label }: {
+export function Plot({ range, position, region, hover, onHover, choose, pan, zoom, children, label }: {
   range: Pair; position: number; region: Interval; hover: number | null;
-  onHover: (t: number | null) => void; choose: (seconds: number, end?: number) => void;
-  pan?: (dx: number, dy: number) => void; children: ReactNode; label: string;
+  onHover: (t: number | null, y: number) => void; choose: (seconds: number, end?: number) => void;
+  pan?: (dx: number, dy: number) => void; zoom?: (frequency: boolean, factor: number, anchor: number) => void;
+  children: ReactNode; label: string;
 }) {
+  const element = useRef<HTMLDivElement>(null);
+  // React registers wheel listeners as passive, so preventDefault needs a native one.
+  useEffect(() => {
+    if (!zoom) return;
+    const el = element.current as HTMLDivElement;
+    const wheel = (e: WheelEvent) => {
+      const time = e.ctrlKey || e.metaKey;
+      if (!time && !e.shiftKey) return;
+      e.preventDefault();
+      const box = el.getBoundingClientRect();
+      // Browsers turn Shift+wheel into a horizontal delta.
+      zoom(!time, Math.exp((e.deltaY || e.deltaX) * 0.003), (e.clientX - box.left) / box.width);
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => el.removeEventListener('wheel', wheel);
+  });
   const start = useRef<{ x: number; y: number; time: number; moving: boolean } | null>(null);
   const span = range[1] - range[0];
   const left = (t: number) => (t - range[0]) / span * 100 + '%';
@@ -41,7 +58,7 @@ export function Plot({ range, position, region, hover, onHover, choose, pan, chi
     const box = el.getBoundingClientRect();
     return range[0] + span * Math.max(0, Math.min(1, (x - box.left) / box.width));
   };
-  return <div className="lr-plot" aria-label={label} onPointerDown={e => {
+  return <div ref={element} className="lr-plot" aria-label={label} onPointerDown={e => {
     if (e.button !== 0 || !e.isPrimary) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     start.current = { x: e.clientX, y: e.clientY, time: time(e.currentTarget,e.clientX), moving: !!pan && e.shiftKey };
@@ -52,14 +69,15 @@ export function Plot({ range, position, region, hover, onHover, choose, pan, chi
       s.x = e.clientX; s.y = e.clientY;
     } else {
       const t = time(e.currentTarget,e.clientX);
-      onHover(t);
+      const bounds = e.currentTarget.getBoundingClientRect();
+      onHover(t, Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height)));
       if (s) {
         const box = e.currentTarget.querySelector<HTMLElement>('.lr-drag') as HTMLElement;
         box.style.left = left(Math.min(t,s.time));
         box.style.width = left(range[0]+Math.abs(t-s.time));
       }
     }
-  }} onPointerLeave={() => onHover(null)} onPointerCancel={e => {
+  }} onPointerLeave={() => onHover(null, 0)} onPointerCancel={e => {
     start.current = null;
     (e.currentTarget.querySelector('.lr-drag') as HTMLElement).style.width = '0';
   }} onPointerUp={e => {
@@ -117,17 +135,17 @@ export function Spectrogram({ frame, track, time, frequency }: {
     <ChannelImage key={c} frame={frame} track={track} channel={c} time={time} frequency={frequency}/>)}</div>;
 }
 
-export function Scale({ label, extent, range, change }: {
-  label: string; extent: number; range: Pair; change:(v: Pair) => void;
+export function Scale({ label, extent, range, change, anchor }: {
+  label: string; extent: number; range: Pair; change:(v: Pair) => void; anchor?: number;
 }) {
   const t = useText('zh');
   const prefix = useLanguage() === 'en' ? label + ' ' : label;
   const span = range[1]-range[0];
   return <div className="lr-scale">
     {label}
-    <button aria-label={prefix+t('Zoom out')} disabled={span >= extent} onClick={() => change(zoomRange(range,extent,2))}>−</button>
+    <button aria-label={prefix+t('Zoom out')} disabled={span >= extent} onClick={() => change(zoomRange(range,extent,2,anchor))}>−</button>
     <input type="range" aria-label={prefix+t('Pan')} min={0} max={Math.max(0,extent-span)} step="any" disabled={span>=extent}
       value={range[0]} onChange={e => change(moveRange(range, extent, e.target.valueAsNumber-range[0]))}/>
-    <button aria-label={prefix+t('Zoom in')} disabled={span <= extent/1024} onClick={() => change(zoomRange(range,extent,.5))}>+</button>
+    <button aria-label={prefix+t('Zoom in')} disabled={span <= extent/1024} onClick={() => change(zoomRange(range,extent,.5,anchor))}>+</button>
   </div>;
 }

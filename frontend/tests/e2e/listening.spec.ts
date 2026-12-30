@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -227,4 +228,107 @@ test('plain vsr routes a folder, a manifest and a specific WAV into the same sce
   await page.getByRole('button',{name:'试听',exact:true}).click();
   await expect(page.locator('.lr-summary')).toContainText('02');
   await expect(page.locator('.lr-bottom')).toContainText('model');
+});
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>(done => probe.listen(0, '127.0.0.1', done));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise(done => probe.close(done));
+  return port;
+}
+
+test('shared page plays a pack read-only and keeps it across a reload', async ({ page, server }) => {
+  const root = await realpath(server.home);
+  const pack = join(root, 'shared pack');
+  const ids = ['ref', 'a', 'b'];
+  for (const dir of ['first', 'second']) {
+    await mkdir(join(pack, dir), { recursive: true });
+    for (const id of ids) await writeFile(join(pack, dir, id + '.wav'), server.bytes);
+  }
+  await writeFile(join(pack, 'manifest.json'), JSON.stringify({
+    checkpoints: 'run-7',
+    scenes: ['first', 'second'].map(dir => ({ dir, gender: 'mixed', tracks:
+      Object.fromEntries(ids.map(id => [id, { file: id + '.wav', gain: 2.5 }])) })),
+  }));
+  await writeFile(join(pack, 'comparison.toml'), 'title="Shared pair"\n' + ids.map(id =>
+    `[[conditions]]\nid="${id}"\nlabel="Voice ${id}"\nnote="Source ${id}"\n` +
+    (id === 'ref' ? '' : `[conditions.facts]\nmodel="net ${id}"\n`)).join(''));
+  const home = join(server.home, 'share');
+  const vsr = async (...args: string[]) => (await promisify(execFile)(
+    'uv', ['run', '--no-sync', '--project', resolve('..'), 'vsr', 'listen', ...args],
+    { env: { ...process.env, VSR_HOME: home } })).stdout.trim();
+  const port = await freePort();
+  try {
+    const link = await vsr('--host', '127.0.0.1', '--port', String(port), pack);
+    const paths = new Set<string>();
+    const sockets: string[] = [];
+    page.on('request', request => paths.add(new URL(request.url()).pathname));
+    page.on('websocket', socket => sockets.push(socket.url()));
+    await page.goto(link);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await expect(page.locator('.lr-track')).toHaveCount(3);
+    await expect(page).toHaveTitle('Shared pair');
+    expect(new URL(page.url()).hash).not.toContain('token');
+    await expect(button('工作台')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /编辑/ })).toHaveCount(0);
+    await expect(page.getByLabel('试听包路径')).toHaveCount(0);
+    await button('播放').click();
+    const clock = page.locator('.lr-clock');
+    const time = await clock.innerText();
+    await expect(clock).not.toHaveText(time, { useInnerText: true });
+    await page.keyboard.press('2');
+    await expect(page.locator('.lr-bottom')).toContainText('Voice a');
+    await button('频谱').click();
+    await expect(page.locator('.lr-channel canvas')).toHaveCount(1);
+    const plot = page.getByLabel('频谱 Voice a', { exact: true });
+    await plot.hover();
+    await expect(page.locator('.lr-reading')).toHaveText(/ s · [\d.]+k? Hz · Mono$/);
+    const pan = page.getByLabel('时间平移');
+    await expect(pan).toBeDisabled();
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -500);
+    await page.keyboard.up('Control');
+    await expect(pan).toBeEnabled();
+    await page.keyboard.down('Shift');
+    await page.mouse.wheel(0, -500);
+    await page.keyboard.up('Shift');
+    await expect(page.getByLabel('频率平移')).toBeEnabled();
+    await button('频率放大').click();
+    await expect(page.getByLabel('频率平移')).toHaveValue('0');
+    await page.getByText('实验详情与来源').click();
+    await expect(page.getByRole('row', { name: 'model 未知 net a net b' })).toBeVisible();
+    await page.getByText('清单中的其他记录').click();
+    await expect(page.getByText('checkpoints  run-7')).toBeVisible();
+    await expect(page.getByText('gender  mixed')).toBeVisible();
+    await expect(page.getByText('gain  2.5')).toHaveCount(3);
+
+    await page.reload();
+    await expect(page.locator('.lr-track')).toHaveCount(3);
+    await button('试听包').click();
+    await expect(button('shared pack')).toHaveAttribute('aria-pressed', 'true');
+
+    await page.goto('about:blank');
+    await page.goto(`http://127.0.0.1:${port}/`);
+    await button('shared pack').click();
+    await expect(page.locator('.lr-track')).toHaveCount(3);
+    expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('listen')).toBe(pack);
+    await page.goto(`http://127.0.0.1:${port}/#listen=%2Fnot-shared`);
+    await expect(page.getByText('这个试听包没有分享')).toBeVisible();
+
+    const allowed = ['/api/ping', ...['catalog', 'pack', 'scene', 'spectra'].map(kind => '/api/listening/' + kind)];
+    expect([...paths].filter(path => path.startsWith('/api') && !allowed.includes(path))).toEqual([]);
+    expect([...paths].filter(path => path.startsWith('/ws'))).toEqual([]);
+    expect(sockets).toEqual([]);
+
+    await page.goto('about:blank');
+    await page.goto(`http://127.0.0.1:${port}/#token=wrong`);
+    await expect(page.getByRole('alert')).toContainText('链接无效或已失效');
+    // Opening the complete link in the same tab only changes the fragment.
+    await page.goto(link);
+    await expect(page.locator('.lr-track')).toHaveCount(3);
+    expect(new URL(page.url()).hash).not.toContain('token');
+  } finally {
+    await vsr('--stop');
+  }
 });
