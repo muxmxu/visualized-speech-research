@@ -259,8 +259,8 @@ test('Auto pins a dragged interval, uses Full for sub-window selections and foll
   expect(range?.t0).toBeCloseTo(Number(await page.getByLabel('Start', {exact:true}).inputValue()), 3);
   expect(range?.t1).toBeCloseTo(Number(await page.getByLabel('End', {exact:true}).inputValue()), 3);
   await page.screenshot({ path: 'test-results/screens/frequency-range.png' });
-  await page.getByLabel('Start', {exact:true}).fill('0.150');
   await page.getByLabel('End', {exact:true}).fill('0.165');
+  await page.getByLabel('Start', {exact:true}).fill('0.150');
   await expect(plot).toHaveAttribute('data-curve-ids', /:full$/);
   expect(requests.at(-1)).toMatchObject({ method:'full', t0:0.15, t1:0.165 });
   await page.locator('.wave').first().click({position:{x:5,y:10}});

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- macOS 用 `./VSR.command console gt.wav pred.wav` 同时打开工作台和底部 IPython。也可以在构建前端后运行 `uv run --extra console vsr console gt.wav pred.wav`。点击 IPython，按 Shift+Enter 运行当前代码，Alt+↑/↓ 查看历史。仅运行可信代码，窗口拥有本机文件权限。请勿分享启动链接。
+- 在 I 模式点击 Arrivals（到达点）或从下方 RIR 面板进入。点击竖线对照每条轨道的采样点、文件时间、相对主峰的延迟及电平。用表格的 I ↗ 查看原始采样点。STFT 标签显示完整尾音，点击任意一幅图，其他图会同步标出这个时间和频率。
+- 轨名旁的 × 关闭整条轨道，遇到未保存的编辑会先确认。同一轨道有多个视图时，+ 旁的 − 只关当前视图。
+- 修正非整数屏幕缩放下导出 PDF 时频谱细线的偏移。
+- [Python 示例和房间参数](docs/manual-checks.md#python-rir) 可在内嵌 IPython、脚本和 Notebook 中复用。
+
 - `vsr listen --host 100.64.0.10 "$pack"` 在后台启动只读试听服务并打印链接，手机或另一台电脑直接打开即可试听，`vsr listen --stop` 停止。只接受回环与私有地址；页面只能试听已登记的包。登记其他节点打印的链接后，一个列表里可以看到各节点的包。启动前校验整个试听包。
 - 试听页：标签页显示包标题；详情分块，条件参数排成对照表；频谱悬停读数，⌘/Ctrl 或 Shift 加滚轮缩放；手机上可在波形上纵向滚动；场景音频传输量减半。
 - `./VSR.command "$path"` 或 `vsr "$path"` 可直接打开音频和目录。传入试听包、manifest.json 或含试听包的项目目录时自动进入试听。没有 comparison.toml 的旧包按清单中的条件名显示。

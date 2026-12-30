@@ -197,8 +197,11 @@ def test_show_feature_and_ordered_dictionary_with_remote_credentials(server, tmp
     np.testing.assert_array_equal(values, (20 * np.log10([[5, 2]])).astype(np.float16))
 
 
-def test_show_local_runtime_bypasses_http_proxy(server):
-    client, env, _, _ = server
+@pytest.mark.parametrize("explicit_url", [False, True])
+def test_show_local_runtime_bypasses_http_proxy(server, explicit_url):
+    client, env, token, _ = server
+    if explicit_url:
+        env = env | {"VSR_URL": str(client.base_url), "VSR_TOKEN": token}
     proxy_requests = []
 
     class Proxy(BaseHTTPRequestHandler):
@@ -321,3 +324,49 @@ def test_import_vsr_loads_plot_only_on_access(tmp_path):
         """,
     )
     assert sent.returncode == 0, sent.stderr
+
+
+def test_rir_client_reads_back_and_analyzes_without_reupload(server):
+    client, env, _, _ = server
+    result = _sender(
+        env,
+        """
+        import numpy as np
+        import vsr
+        h = np.zeros((2, 500), dtype=np.float32)
+        h[:, [0, 200]] = [1, -0.125]
+        ids = vsr.display_rir({"GT": h, "Pred": h.T.copy().T * 0.5}, sr=16000)
+        assert [l["id"] for l in vsr.session.lanes()] == ids
+        y, sr = vsr.session.audio(ids[1])
+        assert sr == 16000
+        np.testing.assert_array_equal(y, h * 0.5)
+        peaks = vsr.rir.arrivals(y, sr=sr, channel=1)["peaks"]
+        assert [p["sample"] for p in peaks] == [0, 200]
+        vsr.display_rir(lanes=ids, view="stft")
+        """,
+    )
+    assert result.returncode == 0, result.stderr
+    assert [lane["name"] for lane in _get_lanes(client)] == ["GT", "Pred"]
+
+
+def test_script_visualizations_use_workbench_lane_formats(server):
+    client, env, _, _ = server
+    result = _sender(
+        env,
+        """
+        import numpy as np
+        import vsr
+        vsr.display.audio(np.ones(800), sr=8000)
+        vsr.display.spectrogram(np.ones((129, 10)), sr=8000, hop=80)
+        vsr.display.curve([0, .01], [[0, -6], [-1, -9]], unit="dB", labels=["L", "R"])
+        vsr.display.events([(0, .01, "Early")])
+        """,
+    )
+    assert result.returncode == 0, result.stderr
+    lanes = _get_lanes(client)
+    assert [lane["kind"] for lane in lanes] == ["audio", "feature", "curve", "events"]
+    assert lanes[1]["frame_rate"] == 100
+    arrays, meta = decode_frame(client.get(f"/api/lanes/{lanes[2]['id']}/data").content)
+    assert meta["labels"] == ["L", "R"]
+    np.testing.assert_array_equal(arrays["values"], [[0, -6], [-1, -9]])
+    assert client.get(f"/api/lanes/{lanes[3]['id']}/data").json()["items"] == [[0, 0.01, "Early"]]

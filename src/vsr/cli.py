@@ -11,6 +11,7 @@ import urllib.request
 import webbrowser
 from functools import partial
 from importlib.resources import files
+from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import quote
 
@@ -118,7 +119,10 @@ def serve(
     launch_id: str | None = None,
     page: Path | None = None,
     fragment: str = "",
+    console: bool = False,
 ) -> None:
+    if console and (host != "127.0.0.1" or dev):
+        raise ValueError("The Python console requires the local workbench")
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     for candidate in range(port, port + 11):
@@ -136,17 +140,28 @@ def serve(
     if host == "0.0.0.0":
         print("Warning: server is accessible on all interfaces", flush=True)
     url = f"http://127.0.0.1:{5173 if dev else actual_port}/?token={token}"
+    capability = None
+    if console:
+        capability = (secrets.token_urlsafe(32), actual_port)
+        fragment += ("&" if fragment else "#") + "console=" + capability[0]
     url += fragment
     try:
-        app = create_app(token, device, paths, launch_id=launch_id)
+        app = create_app(token, device, paths, launch_id=launch_id, console=capability)
         if dev or no_browser:
             print(url, flush=True)
         else:
             open_browser(url, launch_id, page)
-        uvicorn.run(app, host=host, port=actual_port, fd=listener.fileno())
+        uvicorn.run(
+            app,
+            host=host,
+            port=actual_port,
+            fd=listener.fileno(),
+            timeout_graceful_shutdown=2 if console else None,
+        )
     finally:
         listener.close()
-        runtime_path.unlink(missing_ok=True)
+        if runtime_path.exists() and json.loads(runtime_path.read_text())["token"] == token:
+            runtime_path.unlink(missing_ok=True)
 
 
 def _install_skill(args: list[str]) -> None:
@@ -282,6 +297,39 @@ def _listen(args: list[str]) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["console"]:
+        parser = argparse.ArgumentParser(
+            prog="vsr console",
+            description=(
+                "Open a private local IPython workbench with full access to your files. "
+                "Only run trusted code. Keep the launch URL private."
+            ),
+        )
+        parser.add_argument("paths", nargs="*", type=Path, help="Audio files to load")
+        parser.add_argument("--port", type=int)
+        parser.add_argument("--no-browser", action="store_true")
+        args = parser.parse_intermixed_args(sys.argv[2:])
+        if find_spec("IPython") is None:
+            parser.error("IPython is required. Run uv run --extra console vsr console")
+        config = load_config()
+        if running() is not None:
+            os.environ["VSR_HOME"] = str(home() / f"console-{os.getpid()}")
+            print(f"Existing session retained. Notebook VSR_HOME={home()}", file=sys.stderr)
+        paths = [str(path.expanduser().resolve()) for path in args.paths]
+        print(
+            "IPython runs with your local permissions. Keep this tab and URL private.",
+            file=sys.stderr,
+        )
+        serve(
+            "127.0.0.1",
+            args.port if args.port is not None else config["port"],
+            args.no_browser,
+            False,
+            config["compute_device"],
+            paths,
+            console=True,
+        )
+        return
     if sys.argv[1:2] == ["listen"]:
         _listen(sys.argv[2:])
         return

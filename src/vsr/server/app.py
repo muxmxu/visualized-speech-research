@@ -46,6 +46,7 @@ from vsr.io.tensors import (
 )
 from vsr.presets import preset_definitions, resolve_preset
 from vsr.server.base import create_base, register_static
+from vsr.server.console import Console
 from vsr.server.routes_analysis import EqPreview, check_bands, register_analysis
 from vsr.server.routes_analyzers import register_analyzers
 from vsr.server.routes_datasets import register_datasets
@@ -87,6 +88,7 @@ class PushHeader(BaseModel):
     kind: Literal["audio", "feature"]
     sr: PositiveInt
     interpretation: dict
+    focus: bool = False
 
 
 class LanePatch(BaseModel):
@@ -160,6 +162,7 @@ def create_app(
     paths: list[str] | None = None,
     *,
     launch_id: str | None = None,
+    console: tuple[str, int] | None = None,
 ) -> FastAPI:
     pending_opens: dict[str, PendingOpen] = {}
 
@@ -193,6 +196,8 @@ def create_app(
                 if launch.timer is not None:
                     launch.timer.cancel()
             pending_opens.clear()
+            if kernel is not None:
+                kernel.close()
 
     app = create_base(lambda: [token], lifespan)
     config = load_config()
@@ -390,7 +395,10 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         if not isinstance(value, np.ndarray):
             raise HTTPException(422, "Push requires exactly one framed array")
-        return await add_tensor(value, interpretation, header.name, f"push:{header.name}")
+        result = await add_tensor(value, interpretation, header.name, f"push:{header.name}")
+        if header.focus:
+            await connections.broadcast({"type": "show_lane", "lane": result["lanes"][0]["id"]})
+        return result
 
     @app.post("/api/upload")
     async def upload(request: Request, name: str):
@@ -688,7 +696,8 @@ def create_app(
     recording = register_record(
         app, session, find_audio, connections, Path(config["recordings_dir"]).expanduser().resolve()
     )
-    register_rir(app, session, find_audio, publish_lanes, recording, _heavy_compute)
+    register_rir(app, session, find_audio, publish_lanes, recording, _heavy_compute, connections)
+    kernel = Console(app, token, *console) if console else None
     register_spectrogram(app, session, find, _heavy_compute, cache_bytes)
 
     @app.get("/api/settings")

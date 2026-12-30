@@ -9,12 +9,15 @@ from typing import Literal
 
 import numpy as np
 import soundfile as sf
-from fastapi import HTTPException
+import torch
+from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, Json, model_validator
 
 from vsr.dsp.sweep import deconvolve, exponential_sweep
+from vsr.frame import decode_frame
 from vsr.io.audio import read_audio, write_audio
+from vsr.rir import ArrivalOptions, ArrivalRoom, analyze_track
 from vsr.server.routes_record import (
     DeviceId,
     PositiveInt,
@@ -33,6 +36,19 @@ class AnalyzeRequest(BaseModel):
     bands: list[Literal[125, 250, 500, 1000, 2000, 4000, 8000]] | None = None
     use_lundeby: bool = True
     truncation_s: FiniteFloat | None = Field(default=None, gt=0)
+
+
+class ArrivalsRequest(ArrivalOptions):
+    lanes: list[str] = Field(min_length=1)
+    geometry: Json[ArrivalRoom] | None = None
+
+
+class DisplayRequest(BaseModel):
+    lanes: list[str] | None = None
+    sr: PositiveInt | None = None
+    channel: DeviceId
+    geometry: ArrivalRoom | None = None
+    view: Literal["arrivals", "stft"]
 
 
 class PreviewRequest(BaseModel):
@@ -274,7 +290,81 @@ def finish_measurement(body: MeasureRequest, capture, heavy_compute):
     return result, lane
 
 
-def register_rir(app, session, find_audio, publish_lanes, recording, heavy_compute) -> None:
+def register_rir(
+    app, session, find_audio, publish_lanes, recording, heavy_compute, connections
+) -> None:
+    @app.post("/api/rir/display")
+    async def display(request: Request):
+        try:
+            arrays, header = decode_frame(await request.body())
+            config = DisplayRequest.model_validate(header)
+            if not isinstance(arrays, dict) or (
+                arrays and (config.lanes is not None or config.sr is None)
+            ):
+                raise ValueError("Pass named RIRs with a sample rate or select existing lanes")
+            if config.geometry and config.channel >= len(config.geometry.mics_m):
+                raise ValueError("No geometry for the selected microphone")
+            new = []
+            for name, x in arrays.items():
+                if (
+                    x.ndim != 2
+                    or x.dtype != np.float32
+                    or not x.size
+                    or config.channel >= x.shape[0]
+                    or not np.isfinite(x).all()
+                ):
+                    raise ValueError("Expected finite float32 [channels, samples] RIRs")
+                new.append(
+                    Lane(
+                        name=name,
+                        source=f"push:{name}",
+                        sr=config.sr,
+                        data=torch.from_numpy(x.copy()),
+                    )
+                )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if new:
+            await publish_lanes(new)
+            ids = [lane.id for lane in new]
+        else:
+            with session.lock:
+                ids = (
+                    config.lanes
+                    if config.lanes is not None
+                    else [lane.id for lane in session.lanes if lane.kind == "audio"]
+                )
+                if (
+                    not ids
+                    or len(ids) != len(set(ids))
+                    or any(config.channel >= find_audio(i).data.shape[0] for i in ids)
+                ):
+                    raise HTTPException(422, "Select distinct audio lanes containing this channel")
+        await connections.broadcast(
+            {
+                "type": "rir_display",
+                **config.model_dump(mode="json"),
+                "lanes": ids,
+            }
+        )
+        return {"lanes": ids}
+
+    @app.post("/api/rir/arrivals")
+    def arrivals(body: ArrivalsRequest):
+        with session.lock:
+            lanes = [find_audio(identifier) for identifier in body.lanes]
+            signals = [(lane.id, lane.sr, lane.data.numpy()) for lane in lanes]
+        try:
+            with heavy_compute:
+                geometry = body.geometry.paths(body.channel) if body.geometry else None
+                tracks = [
+                    {"lane": identifier, **analyze_track(data, sr, body)}
+                    for identifier, sr, data in signals
+                ]
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"geometry": geometry, "tracks": tracks}
+
     @app.post("/api/rir/analyze")
     def analyze(body: AnalyzeRequest):
         from vsr.dsp.rir import analyze_rir, octave_bands

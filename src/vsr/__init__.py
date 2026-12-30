@@ -1,44 +1,19 @@
 """Visualized Speech Research public API."""
 
-import json
-import os
-import socket
 from importlib import import_module
-from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
-from vsr.config import home
+from vsr import session
 from vsr.presets import resolve_preset, spec_line
 
-__all__ = ["resolve_preset", "show", "spec_line"]
-
-_START_SERVER = "No running vsr server. Start it with `vsr serve`."
+__all__ = ["display", "display_rir", "resolve_preset", "rir", "session", "show", "spec_line"]
 
 
 def __getattr__(name):
-    if name in {"dsp", "plot"}:
+    if name in {"display", "dsp", "plot", "rir"}:
         module = import_module(f"vsr.{name}")
         globals()[name] = module
         return module
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def _show_connection():
-    if (url := os.environ.get("VSR_URL")) is not None:
-        token = os.environ.get("VSR_TOKEN")
-        if not token:
-            raise RuntimeError("Set VSR_TOKEN when using VSR_URL.")
-        return url.rstrip("/"), token, urlopen
-
-    try:
-        runtime = json.loads((home() / "runtime.json").read_text())
-        if runtime["hostname"] != socket.gethostname():
-            raise RuntimeError("The vsr runtime hostname differs from this host. Use VSR_URL.")
-        os.kill(runtime["pid"], 0)
-    except (FileNotFoundError, ProcessLookupError) as exc:
-        raise RuntimeError(_START_SERVER) from exc
-    direct_opener = build_opener(ProxyHandler({}))
-    return f"http://127.0.0.1:{runtime['port']}", runtime["token"], direct_opener.open
 
 
 def _audio_layout(shape) -> str:
@@ -97,9 +72,12 @@ def show(
     value_scale: str | None = None,
 ) -> None:
     """Push a tensor or a dictionary of named tensors to a running vsr server."""
+    _push(x, sr, name, kind, layout, hop, freq_axis, value_scale, focus=False)
+
+
+def _push(x, sr, name, kind, layout=None, hop=None, freq_axis=None, value_scale=None, *, focus):
     from vsr.frame import encode_frame
 
-    url, token, open_request = _show_connection()
     entries = x.items() if isinstance(x, dict) else ((name, x),)
     for lane_name, value in entries:
         data, complex_values = _show_array(value, kind)
@@ -113,18 +91,38 @@ def show(
                 "value_scale": "magnitude" if complex_values else value_scale,
             }
         frame = encode_frame(
-            data, {"name": lane_name, "kind": kind, "sr": sr, "interpretation": interpretation}
+            data,
+            {
+                "name": lane_name,
+                "kind": kind,
+                "sr": sr,
+                "interpretation": interpretation,
+                "focus": focus,
+            },
         )
-        request = Request(
-            f"{url}/api/push",
-            data=frame,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        request.add_unredirected_header("Authorization", f"Bearer {token}")
-        try:
-            with open_request(request) as response:
-                response.read()
-        except HTTPError:
-            raise
-        except (URLError, TimeoutError) as exc:
-            raise RuntimeError(_START_SERVER) from exc
+        session._request("/push", frame)
+
+
+def display_rir(x=None, *, sr=None, name="RIR", lanes=None, room=None, channel=0, view="arrivals"):
+    """Show named [C,N] RIRs, existing lane IDs, or all open audio in Arrivals or STFT.
+
+    Returns lane IDs in display order. Use room= with an ArrivalRoom or geometry dictionary.
+    """
+    import json
+
+    from vsr.frame import encode_frame
+    from vsr.rir import ArrivalRoom, _samples
+
+    arrays = {}
+    if x is not None:
+        if lanes is not None or sr is None:
+            raise ValueError("Provide sr and omit lanes when pushing RIRs")
+        entries = x if isinstance(x, dict) else {name: x}
+        if not entries:
+            raise ValueError("Pass at least one RIR")
+        arrays = {key: _samples(value) for key, value in entries.items()}
+    geometry = None if room is None else ArrivalRoom.model_validate(room).model_dump(mode="json")
+    frame = encode_frame(
+        arrays, {"sr": sr, "lanes": lanes, "channel": channel, "geometry": geometry, "view": view}
+    )
+    return json.loads(session._request("/rir/display", frame))["lanes"]

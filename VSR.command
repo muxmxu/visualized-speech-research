@@ -4,7 +4,9 @@ set -eu
 root=${0:A:h}
 (
   cd "$root"
-  if [[ ! -x .venv/bin/vsr ]]; then
+  if [[ ${1:-} == console ]]; then
+    uv sync --frozen --inexact --extra console
+  elif [[ ! -x .venv/bin/vsr ]]; then
     uv sync --frozen
   fi
   if [[ ! -f src/vsr/web/index.html ]] || [[ -n "$(find frontend/src frontend/index.html frontend/package-lock.json frontend/vite.config.ts -newer src/vsr/web/index.html -print -quit)" ]]; then

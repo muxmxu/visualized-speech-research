@@ -333,12 +333,13 @@ function RirMeasurement({ devices, disabled, perform, selectMeasuredLane }: {
   </details>;
 }
 
-export function Rir({ lane, channel, changeChannel, active, devices, disabled, perform, selectMeasuredLane }: {
-  lane: Lane | undefined; channel: number; changeChannel: (channel: number) => void; active: boolean;
+export function Rir({ openArrivals, lane, channel, changeChannel, active, devices, disabled, perform, selectMeasuredLane }: {
+  openArrivals: (channel: number) => void; lane: Lane | undefined; channel: number; changeChannel: (channel: number) => void; active: boolean;
   devices: AudioDevices | null; disabled: boolean; perform: (action: () => Promise<unknown>) => void; selectMeasuredLane: (lane: Lane) => void;
 }) {
   const t = useText();
   return <div className="panel rir-panel" aria-label={t('RIR workbench')}>
+    <button type="button" disabled={!lane || disabled} onClick={() => openArrivals(channel)}>{t('Arrivals')} · STFT ↗</button>
     <RirMeasurement devices={devices} disabled={disabled} perform={perform} selectMeasuredLane={selectMeasuredLane} />
     {lane ? <RirAnalysis key={lane.id} lane={lane} channel={channel} changeChannel={changeChannel} active={active} />
       : <p>{t('Select an audio lane to analyze its impulse response.')}</p>}

@@ -277,6 +277,8 @@ test('changing displayed multichannel audio updates the playing graph', async ({
   await expect(page.locator('.lane')).toHaveCount(1);
   await page.keyboard.press('l'); await page.keyboard.press('Space');
   await expect.poll(() => page.evaluate(() => window.__vsr_test.playing())).toBe(true);
+  // Playing includes PCM loading. Measure the baseline on the running audio clock.
+  await expect.poll(() => page.evaluate(() => window.__vsr_test.playhead())).toBeGreaterThan(0);
   await page.waitForTimeout(300);
   const baseline = await page.evaluate(() => window.__vsr_test.rms());
   expect(baseline).toBeGreaterThan(0.05);
@@ -331,6 +333,8 @@ test('channel changes invalidate queued long-loop chunks', async ({ page, server
   await expect(page.locator('.lane')).toHaveCount(1);
   await page.keyboard.press('l'); await page.keyboard.press('Space');
   await expect.poll(() => page.evaluate(() => window.__vsr_test.playing())).toBe(true);
+  // Playing includes PCM loading. Measure the baseline on the running audio clock.
+  await expect.poll(() => page.evaluate(() => window.__vsr_test.playhead())).toBeGreaterThan(0);
   await page.waitForTimeout(300);
   const baseline = await page.evaluate(() => window.__vsr_test.rms());
   expect(baseline).toBeGreaterThan(0.05);

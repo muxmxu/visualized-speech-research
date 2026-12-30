@@ -178,7 +178,12 @@ test('exports scrolled lanes clipped to the visible plot with unchanged selectio
     const marker = document.createElement('div'); marker.id = 'pdf-test-marker'; Object.assign(marker.style, { position: 'fixed', left: `${x}px`, top: `${y}px`, width: '8px', height: '8px', background: 'rgb(0,255,0)', zIndex: '9999', pointerEvents: 'none' }); document.body.append(marker);
   }, { x: geometry.right + 5, y: geometry.top + 10 });
   const handle = await rectangle.locator('[data-handle="e"]').boundingBox(); if (!handle) throw new Error('Visible selection handle missing');
-  const reference = await page.screenshot({ path: info.outputPath('scroll-reference.png') });
+  // DESIGN §9.7 excludes floating controls. Expose the plot underneath only for the reference.
+  const reference = await page.screenshot({
+    path: info.outputPath('scroll-reference.png'),
+    style: '.tf-toolbar { visibility: hidden !important; }',
+  });
+  await expect(page.locator('.tf-toolbar')).toBeVisible();
   const requests: string[] = []; page.on('request', request => { if (/\/(waveform|spectrogram|spectrum|pcm)([/?]|$)/.test(request.url())) requests.push(request.url()); });
   await page.getByLabel('Export visible area to PDF').click(); const download = page.waitForEvent('download');
   await page.mouse.move(geometry.left + 2.2, geometry.top + 3.2); await page.mouse.down();

@@ -2,10 +2,11 @@
 
 from copy import deepcopy
 from math import isfinite
+from typing import Literal
 
 import numpy as np
 import torch
-from fastapi import HTTPException, Response
+from fastapi import HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import (
     BaseModel,
@@ -19,7 +20,7 @@ from pydantic import (
 
 from vsr import api
 from vsr.analyzers.registry import Registry
-from vsr.frame import encode_frame
+from vsr.frame import decode_frame, encode_frame
 from vsr.io.tensors import FeatureInterpretation, PositiveInt, interpret_tensor
 from vsr.server.routes_edit import sample_bound
 from vsr.server.session import Lane
@@ -224,7 +225,40 @@ def result_response(result, parent, origin, entry, session):
     return {"kind": kind, "lanes": [lane.id], "result": None}
 
 
+class Annotation(BaseModel):
+    name: str
+    kind: Literal["curve", "events"]
+    unit: str = ""
+    labels: list[str] | None = None
+    y_scale: Literal["linear", "log"] = "linear"
+    items: list[tuple[FiniteFloat, FiniteFloat, str]] = Field(default_factory=list)
+
+
 def register_analyzers(app, session, find, connections, heavy, registry: Registry) -> None:
+    @app.post("/api/annotations")
+    async def annotation(request: Request):
+        try:
+            arrays, header = decode_frame(await request.body())
+            meta = Annotation.model_validate(header)
+            if not isinstance(arrays, dict):
+                raise ValueError("Expected named arrays")
+            lane = Lane(name=meta.name, source=f"push:{meta.name}", kind=meta.kind, data=None, sr=1)
+            if meta.kind == "curve":
+                if set(arrays) != {"times", "values"}:
+                    raise ValueError("A curve requires times and values")
+                lane.times, lane.values, lane.labels = series(
+                    arrays["times"], arrays["values"], meta.labels, meta.unit
+                )
+                lane.unit, lane.y_scale = meta.unit, meta.y_scale
+            else:
+                lane.items = normalize_result(api.Events(meta.items), lane.sr).items
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        with session.lock:
+            session.lanes.append(lane)
+        await connections.broadcast({"type": "show_lane", "lane": lane.id})
+        return {"id": lane.id}
+
     def refresh_plugins():
         with registry.lock:
             changed, affected = registry.refresh()

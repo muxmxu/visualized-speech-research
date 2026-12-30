@@ -88,6 +88,18 @@ function drawScene(ctx: CanvasRenderingContext2D, root: HTMLElement, lanes: bool
     if (!visible(element)) return;
     const rect = element.getBoundingClientRect();
     if (!rect.width || !rect.height || !element.width || !element.height) return;
+    if (element.classList.contains('spectral-canvas')) {
+      // A WebGL layer can be 551 backing pixels tall but cover 550.5 device
+      // pixels. Preserve the compositor's fractional sampling across the plot.
+      const pattern = ctx.createPattern(element, 'no-repeat') as CanvasPattern;
+      pattern.setTransform(new DOMMatrix().translate(rect.left, rect.top)
+        .scale(rect.width / element.width, rect.height / element.height));
+      clipped(element, () => {
+        ctx.fillStyle = pattern;
+        ctx.fillRect(rect.left, rect.top, rect.width, rect.height);
+      });
+      return;
+    }
     const labelList = element.closest('.packet-axis, .colorbar-unit')?.closest('.lane-list');
     if (!labelList) {
       clipped(element, () => ctx.drawImage(element, rect.left, rect.top, rect.width, rect.height));

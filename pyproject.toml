@@ -15,6 +15,7 @@ dependencies = [
 world = ["pyworld"]
 safetensors = ["safetensors"]
 plot = ["matplotlib"]
+console = ["ipython>=8.20"]
 
 [project.scripts]
 vsr = "vsr.cli:main"

@@ -39,10 +39,14 @@ test('deletes the selected spectral band, undoes it, and saves an edited copy', 
   const band = page.waitForResponse(response => new URL(response.url()).searchParams.get('f_hi') === '1000' && response.ok());
   await page.getByText('Display', { exact: true }).click();
   await page.getByLabel('Frequency high', { exact: true }).fill('1000');
-  const bandURL = (await band).url();
+  await band;
+  await page.locator('header strong').click();
+  const zoomed = page.waitForResponse(response => response.url().includes('/spectrogram?') &&
+    new URL(response.url()).searchParams.get('f_hi') === '1000' && Number(new URL(response.url()).searchParams.get('t0')) > 0 && response.ok());
+  await page.keyboard.press('=');
+  const bandURL = (await zoomed).url();
   const before = page.waitForResponse(response => response.url().includes('/spectrogram?') &&
     new URL(response.url()).searchParams.get('f_hi') === '1000' && response.url() !== bandURL && response.ok());
-  await page.locator('header strong').click();
   await page.keyboard.press('0');
   const original = await before;
   await page.getByTitle('Time-frequency selection (E)').click();

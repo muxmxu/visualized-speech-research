@@ -206,3 +206,44 @@ test('impulse detail opens at the direct arrival with sample and delay ticks and
   await expect(axis).toHaveCount(0);
   await expect(page.locator('.timeline span')).toHaveText(original);
 });
+
+test('compares RIR candidates in peak and file time and inspects the original tap', async ({ page, server }) => {
+  const paths = ['reference.wav','prediction.wav','silence.wav'].map(name => join(server.home, name));
+  await writeFile(paths[0], impulseResponse([[240, 1], [480, -0.5]]));
+  await writeFile(paths[1], impulseResponse([[0, 1], [240, 0.25]]));
+  await writeFile(paths[2], impulseResponse([]));
+  const opened = await page.request.post(server.url + '/api/open', {
+    headers: { Authorization: 'Bearer ' + server.token }, data: { paths },
+  });
+  expect(opened.ok()).toBe(true);
+  await page.goto(server.url + '/?token=' + server.token);
+  await expect(page.getByRole('button', { name: '▸ IPython' })).toHaveCount(0);
+  await page.locator('.view-modes').first().getByText('I', {exact:true}).click();
+  await page.locator('.impulse-scales').getByRole('button', { name: 'Arrivals' }).click();
+  const comparison = page.getByRole('region', { name: 'RIR comparison' });
+  const table = comparison.getByRole('table');
+  await expect(comparison.locator('.arrival-stem')).toHaveCount(4);
+  await expect(table.locator('tbody tr').first()).toContainText('48010.0005.000-6.02');
+  await expect(table.locator('tbody tr').nth(1)).toContainText('2405.0005.000-12.04');
+  await expect(table.locator('tbody tr').last()).toContainText('No match');
+  await comparison.getByRole('button', { name: /τ 480/ }).click();
+  await comparison.getByRole('button', { name: 'File time' }).click();
+  await expect(table.locator('tbody tr').nth(1)).toContainText('No match');
+  await comparison.locator('input[type=file]').setInputFiles({
+    name: 'room.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+      room_m: [9,8,5], source_m: [1,2,2], mics_m: [[4,2,2]], sr, reflection: 0.5,
+    })),
+  });
+  await expect(comparison.getByRole('button', { name: /Floor/ })).toBeVisible();
+  await comparison.getByRole('button', { name: 'STFT', exact: true }).click();
+  await expect(comparison.locator('canvas[width="257"]')).toHaveCount(3);
+  await comparison.locator('.rir-spectrum-plot').first().click();
+  await expect(comparison.locator('.rir-spectrum').first()).toContainText('dB');
+  await comparison.getByRole('button', { name: 'Arrivals' }).click();
+  await comparison.getByRole('button', { name: /τ 480/ }).click();
+  await table.getByTitle('Inspect sample').first().click();
+  await expect(comparison).toHaveCount(0);
+  await expect(page.locator('.timeline span').first()).toHaveText('9.000 ms');
+  await expect(page.locator('.timeline span').last()).toHaveText('11.000 ms');
+  await expect(page.locator('.lane')).toHaveCount(3);
+});

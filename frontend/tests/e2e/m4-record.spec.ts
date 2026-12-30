@@ -93,14 +93,19 @@ test('arms an audio lane and records a live preview at the playhead', async ({ p
   })));
   const preview = page.getByLabel(`Recording preview ${lane.name}`);
   await expect(preview).toBeVisible();
-  expect(await preview.evaluate((node: HTMLCanvasElement) => {
+  const ticks = page.locator('.timeline span');
+  await expect(ticks.first()).toHaveText('1.000');
+  await expect(ticks.last()).toHaveText('2.000');
+  expect(await preview.evaluate((node: HTMLCanvasElement, times) => {
     const ctx = node.getContext('2d') as CanvasRenderingContext2D;
-    const dpr = window.devicePixelRatio;
+    const start = times[0];
+    const span = times[times.length - 1] - start;
+    const xAt = (seconds: number) => Math.floor((seconds - start) / span * node.width);
     const y = Math.floor(node.height / 4);
-    const before = ctx.getImageData(Math.floor(50 * dpr), y, 1, 1).data;
-    const inTake = ctx.getImageData(Math.floor(110 * dpr), y, 1, 1).data;
-    return before[3] === 0 && inTake[0] > inTake[1] && inTake[3] === 255;
-  })).toBe(true);
+    const after = ctx.getImageData(xAt(1.75), y, 1, 1).data;
+    const inTake = ctx.getImageData(xAt(1.125), y, 1, 1).data;
+    return after[3] === 0 && inTake[0] > inTake[1] && inTake[3] === 255;
+  }, (await ticks.allTextContents()).map(Number))).toBe(true);
   await page.screenshot({ path: 'test-results/screens/M4-record.png' });
 
   await page.getByTitle('Stop recording').click();
