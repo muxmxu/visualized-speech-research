@@ -154,8 +154,8 @@ export function FrequencyAnalysis({ visible, playing, lanes, views, selectedView
     const options: uPlot.Options = {
       width: Math.max(1, root.clientWidth), height: Math.max(100, root.clientHeight),
       scales: { x: { time: false, distr: logarithmic ? 3 : 1, ...(frequencySelection ? { range: [logarithmic ? Math.max(frequencySelection.f_lo, 1e-6) : frequencySelection.f_lo, frequencySelection.f_hi] as [number, number] } : {}) }, y: { auto: true } },
-      axes: [{ label: t('Frequency (Hz)'), stroke: '#d7dbe0', grid: { stroke: '#343941', width: 1 } },
-        { label: displayUnit, stroke: '#d7dbe0', grid: { stroke: '#343941', width: 1 } }],
+      axes: [{ label: t('Frequency (Hz)'), stroke: '#d7dbe0', grid: { stroke: '#383838', width: 1 } },
+        { label: displayUnit, stroke: '#d7dbe0', grid: { stroke: '#383838', width: 1 } }],
       series: [{ label: 'Hz' }, ...curves.map((curve, index) => ({
         label: curve.stat ? curve.label + ' · ' + t(curve.stat) : curve.label,
         stroke: palette[index % palette.length], width: 1.5, spanGaps: true,

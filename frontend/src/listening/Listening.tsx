@@ -341,10 +341,10 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
     else if(row.bottom>bounds.bottom) list.scrollTop+=row.bottom-bounds.bottom;
   },[active,dual]);
   const reading=hover!==null && pointed ? probe(pointed.y,pointed.channels,frequency) : null;
-  const swatch=(i:number)=>i===active?'#008474':'#9aaeb6';
+  const swatch=(i:number)=>i===active?'#3ddc97':'#70a58d';
   return <>
     <div className="lr-transport">
-      <button className="lr-primary lr-round" aria-label={playing?t('Pause'):t('Play')} onClick={toggle}>
+      <button className="lr-play" aria-label={playing?t('Pause'):t('Play')} onClick={toggle}>
         {playing?<IconPlayerPauseFilled size={17}/>:<IconPlayerPlayFilled size={17}/>}</button>
       <button aria-label={t('Play from start')} title="Home" onClick={()=>play(active,loop && region?region[0]:0)}><IconPlayerSkipBack size={17}/></button>
       <span className="lr-clock">{position.toFixed(3)} <small>/ {duration.toFixed(3)} s</small></span>

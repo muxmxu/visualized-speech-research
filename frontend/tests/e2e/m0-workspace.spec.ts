@@ -206,3 +206,39 @@ test.describe('server fixture cleanup', () => {
     expect(await exited).toBe('SIGKILL');
   });
 });
+
+test('time navigation stops at zero and at the full recording', async ({page, server}) => {
+  await openTone(page, server);
+  const wave = page.locator('.wave');
+  const ticks = page.locator('.timeline span');
+  const range = async () => [Number(await ticks.first().textContent()), Number(await ticks.last().textContent())];
+  const wheel = (deltaY: number, deltaX = 0) => wave.evaluate((element, [y, x]) => {
+    const rect = element.getBoundingClientRect();
+    element.dispatchEvent(new WheelEvent('wheel', {
+      clientX: rect.x + rect.width * 0.25, ctrlKey: x === 0, deltaY: y, deltaX: x, bubbles: true, cancelable: true,
+    }));
+  }, [deltaY, deltaX]);
+  await page.keyboard.press('0');
+  await wheel(1000);
+  await expect.poll(range).toEqual([0, 1]);
+  await wheel(-Math.log(2) / 0.002);
+  await expect.poll(async () => (await range())[0]).toBeCloseTo(0.125, 2);
+  await wheel(0, -3000);
+  await expect.poll(range).toEqual([0, 0.5]);
+  await wheel(0, 3000);
+  await expect.poll(range).toEqual([0.5, 1]);
+  await page.keyboard.press('-');
+  await page.keyboard.press('-');
+  await expect.poll(range).toEqual([0, 1]);
+  await page.keyboard.press('=');
+  const box = await page.locator('.overview-box').boundingBox();
+  if (!box) throw new Error('No overview');
+  await page.mouse.move(box.x + box.width / 2, box.y + 10);
+  await page.mouse.down(); await page.mouse.move(0, box.y + 10); await page.mouse.up();
+  await expect.poll(range).toEqual([0, 0.5]);
+  const offset = page.getByLabel('Offset', {exact:true});
+  await offset.fill('-0.125'); await offset.press('Enter');
+  await expect(offset).toHaveValue('-0.125');
+  await page.keyboard.press('0');
+  await expect.poll(range).toEqual([0, 0.875]);
+});

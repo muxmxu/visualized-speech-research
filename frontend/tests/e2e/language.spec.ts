@@ -36,6 +36,8 @@ note="Synthesized"
   await expect(page.getByLabel('Spectrogram Model B', { exact: true })).toBeVisible();
   await expect(button('EN')).toHaveAttribute('aria-pressed', 'true');
   await page.screenshot({ path: 'test-results/screens/language-listening-en.png', animations: 'disabled' });
+  await expect(page.locator('.listen-room')).toHaveCSS('color-scheme', 'dark');
+  await expect(button('Workbench')).toHaveCSS('border-radius', '0px');
   await button('Workbench').click();
   await expect(page.getByLabel('Lane name')).toHaveCount(2);
   await page.getByLabel('Analysis method').selectOption('full');
@@ -52,6 +54,7 @@ note="Synthesized"
   await expect(page.getByLabel('频率分析图')).toHaveAttribute('data-curve-ids', /:full$/);
   await expect(button('中文')).toHaveAttribute('aria-pressed', 'true');
   await page.screenshot({ path: 'test-results/screens/language-workbench-zh.png', animations: 'disabled' });
+  await expect(button('试听')).toHaveCSS('border-radius', '0px');
   await button('试听').click();
   await expect(page.getByLabel('A 条件')).toHaveValue('1');
   await expect(page.getByRole('main').getByLabel('频谱 Model B', { exact: true })).toBeVisible();

@@ -16,7 +16,7 @@ import { isSpectralLane, laneDuration } from './api/types';
 import type { AnalyzerCatalog, AnalyzerDefinition, AnalyzerValue, CurveLane, DatasetProgress, WorkspaceLane } from './api/types';
 import type { AudioDevices, Directory, EditOperation, Lane, LaneEdit, MixdownRequest, OpenResult, RecordMapping, RecordMeter, RecordPreview, RecordState, RecordingWarning, SaveSubtype, SessionLane, Settings, TensorIntake } from './api/types';
 import { drawWaveform, waveformUpdates } from './render/waveform';
-import { fit, pan, zoom, formatTime, yToFrequency } from './state/viewport';
+import { fit, limitTimeline, pan, zoom, formatTime, yToFrequency } from './state/viewport';
 import { SpectralLabels, SpectralLane } from './lanes/SpectralLane';
 import { AnalyzerLanePlot } from './lanes/AnalyzerLane';
 import { ExportSelection } from './lanes/ExportSelection';
@@ -135,9 +135,10 @@ function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, t
   const root = useRef<HTMLDivElement>(null);
   const drag = useRef<{ start: number; keepSelection: boolean } | null>(null);
   const handle = useRef<0 | 1 | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
+    onWidth(element.getBoundingClientRect().width);
     const observer = new ResizeObserver(([entry]) => onWidth(entry.contentRect.width));
     observer.observe(element);
     return () => observer.disconnect();
@@ -180,6 +181,15 @@ function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, t
     <div className="playhead" style={{ position: 'absolute', left: (playhead - view.t0) / view.secondsPerPx, top: 0, bottom: 0, width: 1, background: '#ffd166', pointerEvents: 'none' }} />
     {showSelection && selection && <div className="selection" style={{ left: (selection[0] - view.t0) / view.secondsPerPx, width: (selection[1] - selection[0]) / view.secondsPerPx }}>{commands && isSelected && selection[1] > selection[0] && <SelectionActions commands={commands} time disabled={working} />}{([0, 1] as const).map(index => <div key={index} className={`selection-handle handle-${index}`} onPointerDown={event => { event.stopPropagation(); event.currentTarget.parentElement?.parentElement?.setPointerCapture(event.pointerId); handle.current = index; }} />)}</div>}
   </div>;
+}
+
+function OffsetInput({ value, commit }: { value: number; commit: (offset: number) => void }) {
+  const t = useText();
+  const [draft, setDraft] = useState<string | null>(null);
+  return <label>{t('Offset')} <input aria-label={t('Offset')} type="number" step="any" value={draft ?? value}
+    onChange={event => setDraft(event.target.value)}
+    onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+    onBlur={event => { setDraft(null); commit(Number(event.target.value)); }} /></label>;
 }
 
 function TimeInput({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => number }) {
@@ -282,7 +292,7 @@ export default function App() {
   const overviewDrag = useRef<{ x: number; view: Viewport; mode: 'move' | 'start' | 'end' } | null>(null);
   const [targets, setTargets] = useState<Record<string, HTMLElement>>({});
   const [lanes, setLanes] = useState<WorkspaceLane[]>([]); const [selected, setSelected] = useState('');
-  const [view, setView] = useState<Viewport>({ t0: 0, secondsPerPx: 0.01 }); const [width, setWidth] = useState(600);
+  const [requestedView, setView] = useState<Viewport>({ t0: 0, secondsPerPx: 0.01 }); const [width, setWidth] = useState(600);
   const widthRef = useRef(width); widthRef.current = width;
   const [tool, setTool] = useState<'time' | 'move' | 'frequency' | 'brush'>('time');
   const [tfSelection, setTfSelection] = useState<TfSelectionState | null>(null);
@@ -297,6 +307,14 @@ export default function App() {
   const [devices, setDevices] = useState<AudioDevices | null>(null);
   const [recordSetup, setRecordSetup] = useState(initialRecordSetup);
   const [recordState, setRecordState] = useState(idleRecording);
+  const start = 0;
+  const end = Math.max(0.001, ...lanes.map(lane => lane.offset + laneDuration(lane)));
+  const extent = end - start;
+  // A recording can grow past the last loaded sample. Never accumulate overscroll
+  // in state: the next wheel event must start at the actual visible boundary.
+  const limit = lanes.length && recordState.state !== 'recording' ? end : Infinity;
+  const view = limitTimeline(requestedView, width, limit);
+  if (view !== requestedView) setView(view);
   const recordStateRef = useRef(idleRecording);
   const recordNotices = useRef(new Set<RecordState['notice']>());
   const [meter, setMeter] = useState<RecordMeter | null>(null);
@@ -580,7 +598,8 @@ export default function App() {
     }
     const spectrumPanel = dock.api.getPanel('frequency-analysis') ?? dock.addPanel({
       id: 'frequency-analysis', component: 'frequency-analysis', title: 'Frequency Analysis',
-      position: { referencePanel: 'lanes', direction: 'below' }, initialHeight: 220,
+      position: { referencePanel: 'lanes', direction: 'below' },
+      initialHeight: Math.max(220, Math.round(element.clientHeight / 2) - 100),
     });
     setSpectrumVisible(spectrumPanel.api.isVisible);
     const spectrumVisibility = spectrumPanel.api.onDidVisibilityChange(({ isVisible }) => setSpectrumVisible(isVisible));
@@ -630,9 +649,6 @@ export default function App() {
       if (panel && panel.title !== t(title)) panel.api.setTitle(t(title));
     }
   }, [targets, t]);
-  const start = Math.min(0, ...lanes.map(lane => lane.offset));
-  const end = Math.max(0.001, ...lanes.map(lane => lane.offset + laneDuration(lane)));
-  const extent = end - start;
   const active = lanes.find(lane => lane.id === selected);
   const activeSource = active?.source.replaceAll('\\', '/');
   const folder = directory?.path.replaceAll('\\', '/').split('/').at(-1);
@@ -648,7 +664,7 @@ export default function App() {
     pendingSelectionLane.current = lane.id;
     showEditor(dockRef.current);
     const plotWidth = plotHost.current.querySelector('.overview')?.getBoundingClientRect().width;
-    setView(fit(lane.offset, lane.offset + laneDuration(lane), plotWidth || widthRef.current));
+    setView(fit(Math.max(0, lane.offset), lane.offset + laneDuration(lane), plotWidth || widthRef.current));
   }, [lanes, targets.lanes]);
   const longest = audioLanes.reduce<Lane | undefined>((best, lane) => !best || lane.samples / lane.sr > best.samples / best.sr ? lane : best, undefined);
   const patch = (id: string, values: object) => run(request(`/lanes/${id}`, { ...body(values), method: 'PATCH' }));
@@ -1146,7 +1162,7 @@ export default function App() {
         <ul className="record-warnings">{active.record_warnings.map((warning, i) => <li key={i}>{warning.time_s.toFixed(3)} s · {t(warningLabels[warning.type])}</li>)}</ul>
       </>}</> : t('Select a lane')}</div>,
     settings: <div className="panel">{settings && <><label>{t('Compute device')} <select aria-label={t('Compute device')} value={settings.compute_device} onChange={event => run(json<Settings>('/settings', body({ compute_device: event.target.value })).then(setSettings))}><option value="auto">{t('auto')}</option>{settings.available_devices.map(device => <option key={device}>{device}</option>)}</select></label><p>{t('Current:')} {settings.compute_device}</p><p>{t('Self-check:')} {settings.self_check ? JSON.stringify(settings.self_check) : t('failed')}</p>{settings.reason && <p role="alert">{settings.reason}</p>}</>}</div>,
-    lanes: <div className="lanes" ref={plotHost} style={{ '--scrollbar-width': `${scrollbarWidth}px` } as React.CSSProperties} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); for (const file of event.dataTransfer.files) run(json<OpenResult>(`/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file }).then(result => acceptOpen(result))); }}><div className={`timeline ${width < 350 ? 'compact' : ''}`}>{Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `calc(var(--plot-left) + (100% - var(--plot-left) - var(--plot-right) - var(--scrollbar-width)) * ${i / 5})`, transform: i === 0 ? 'none' : i === 5 ? 'translateX(-100%)' : 'translateX(-50%)' }}>{(view.t0 + width * view.secondsPerPx * i / 5).toFixed(tickPrecision)}</span>)}</div><div className="overview" onPointerDown={event => { const rect = event.currentTarget.getBoundingClientRect(); const x = event.clientX - rect.left; const left = (view.t0-start) / extent * rect.width; const right = (view.t0 + width * view.secondsPerPx-start) / extent * rect.width; const mode = Math.abs(x - left) < 6 ? 'start' : Math.abs(x - right) < 6 ? 'end' : 'move'; overviewDrag.current = { x: event.clientX, view, mode }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const drag = overviewDrag.current; if (!drag) return; const delta = (event.clientX - drag.x) / event.currentTarget.clientWidth * extent; const oldEnd = drag.view.t0 + width * drag.view.secondsPerPx; setView(drag.mode === 'move' ? { ...drag.view, t0: drag.view.t0 + delta } : drag.mode === 'start' ? fit(Math.min(oldEnd - 0.001, drag.view.t0 + delta), oldEnd, width) : fit(drag.view.t0, Math.max(drag.view.t0 + 0.001, oldEnd + delta), width)); }} onPointerUp={() => { overviewDrag.current = null; }}>{longest && <OverviewWave lane={longest} start={start} end={end} />}<div className="overview-box" style={{ left: `${(view.t0-start) / extent * 100}%`, width: `${width * view.secondsPerPx / extent * 100}%` }} /></div><canvas className="spectral-canvas" ref={glCanvas} /><div className="lane-list" onContextMenu={event => {
+    lanes: <div className="lanes" ref={plotHost} style={{ '--scrollbar-width': `${scrollbarWidth}px` } as React.CSSProperties} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); for (const file of event.dataTransfer.files) run(json<OpenResult>(`/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file }).then(result => acceptOpen(result))); }}><div className={`timeline ${width < 350 ? 'compact' : ''}`}>{Array.from({ length: 6 }, (_, i) => <span key={i} style={{ left: `calc(var(--plot-left) + (100% - var(--plot-left) - var(--plot-right) - var(--scrollbar-width)) * ${i / 5})`, transform: i === 0 ? 'none' : i === 5 ? 'translateX(-100%)' : 'translateX(-50%)' }}>{(view.t0 + width * view.secondsPerPx * i / 5).toFixed(tickPrecision)}</span>)}</div><div className="overview" onPointerDown={event => { const rect = event.currentTarget.getBoundingClientRect(); const x = event.clientX - rect.left; const left = (view.t0-start) / extent * rect.width; const right = (view.t0 + width * view.secondsPerPx-start) / extent * rect.width; const mode = Math.abs(x - left) < 6 ? 'start' : Math.abs(x - right) < 6 ? 'end' : 'move'; overviewDrag.current = { x: event.clientX, view, mode }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { const drag = overviewDrag.current; if (!drag) return; const delta = (event.clientX - drag.x) / event.currentTarget.clientWidth * extent; const oldEnd = drag.view.t0 + width * drag.view.secondsPerPx; setView(drag.mode === 'move' ? { ...drag.view, t0: drag.view.t0 + delta } : drag.mode === 'start' ? fit(Math.max(0, Math.min(oldEnd - 0.001, drag.view.t0 + delta)), oldEnd, width) : fit(drag.view.t0, Math.min(end, Math.max(drag.view.t0 + 0.001, oldEnd + delta)), width)); }} onPointerUp={() => { overviewDrag.current = null; }}>{longest && <OverviewWave lane={longest} start={start} end={end} />}<div className="overview-box" style={{ left: `${(view.t0-start) / extent * 100}%`, width: `${width * view.secondsPerPx / extent * 100}%` }} /></div><canvas className="spectral-canvas" ref={glCanvas} /><div className="lane-list" onContextMenu={event => {
       event.preventDefault(); setMenu({ kind: 'empty', x: event.clientX, y: event.clientY });
     }}>{views.map(config => {
       const lane = lanes.find(item => item.id === config.laneId);
@@ -1245,9 +1261,7 @@ export default function App() {
             {audio.channels > 2 && <label>{t('Channel')} <select aria-label={t('Channel')} value={selectedChannel} onChange={event => setChannels(old => ({ ...old, [lane.id]: Number(event.target.value) }))}>{Array.from({ length: audio.channels }, (_, channel) => <option key={channel} value={channel}>{channel + 1}</option>)}</select></label>}
             <label>{t('Gain')} <input aria-label={t('Gain')} type="number" defaultValue={audio.gain_db} key={audio.gain_db} onBlur={event => patch(lane.id, { gain_db: Number(event.target.value) })} /></label>
           </>}
-          <label>{t('Offset')} <input aria-label={t('Offset')} type="number" step="any" defaultValue={lane.offset} key={lane.offset}
-            onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
-            onBlur={event => patch(lane.id, { offset: Number(event.target.value) })} /></label>
+          <OffsetInput value={lane.offset} commit={offset => patch(lane.id, { offset })} />
           {overlays.length > 0 && <div className="overlay-chips" aria-label={t('Analyzer overlays')}>{overlays.map(overlay => {
             const visible = !hiddenOverlays.includes(overlay.id);
             return <button key={overlay.id} className={overlay.stale ? 'analyzer-stale' : undefined}
@@ -1385,12 +1399,13 @@ export default function App() {
         setTimeGroup([first.id]); setTfSelection(null);
         setPlayhead(first.offset + Math.min(at, laneDuration(first)));
         setLoop(repeat && (!interval || !!span)); setTool('time');
+        // Fit against the updated project end when switching to a longer comparison.
+        await Promise.all([refresh(), browse(parentDirectory(first.source))]);
         if (dockRef.current) showEditor(dockRef.current);
         const plotWidth = plotHost.current?.querySelector('.overview')?.getBoundingClientRect().width;
-        setView(fit(Math.min(...imported.map(lane => lane.offset)),
+        setView(fit(Math.max(0, Math.min(...imported.map(lane => lane.offset))),
           Math.max(...imported.map(lane => lane.offset + laneDuration(lane))), plotWidth || widthRef.current));
         setListening(false);
-        await Promise.all([refresh(), browse(parentDirectory(first.source))]);
       })} />}
     <footer>{hover || `${active?.name ?? ''} ${playhead.toFixed(3)} s`}</footer></>;
 }

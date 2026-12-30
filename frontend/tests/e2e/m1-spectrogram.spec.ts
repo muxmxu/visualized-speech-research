@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { test, expect } from './fixtures';
 import { chromium, type LaunchOptions } from '@playwright/test';
 
@@ -338,6 +339,12 @@ test('reprojects cached spectrum while replacing and cancelling requests', async
       return original(input, init);
     };
   });
+  // Use a one-second viewport inside two seconds of audio so the pan
+  // uncovers uncached samples without scrolling beyond the recording.
+  const audio = Buffer.concat([server.bytes, server.bytes.subarray(44)]);
+  audio.writeUInt32LE(audio.length - 8, 4);
+  audio.writeUInt32LE(audio.length - 44, 40);
+  await writeFile(server.audio, audio);
   await page.goto(`${server.url}/?token=${server.token}`);
   await expect(page.getByLabel('Directory')).not.toHaveValue('~');
   await page.getByLabel('Directory').fill(server.audio.slice(0, server.audio.lastIndexOf('/')));
@@ -346,6 +353,10 @@ test('reprojects cached spectrum while replacing and cancelling requests', async
   await expect(page.getByLabel('Waveform tone.wav')).toBeVisible();
   await expect.poll(() => page.getByLabel('Waveform tone.wav').evaluate((canvas: HTMLCanvasElement) => canvas.width === Math.round(canvas.clientWidth * devicePixelRatio))).toBe(true);
   await page.keyboard.press('0');
+  const wave = required(await page.locator('.wave').boundingBox());
+  await page.locator('.wave').dispatchEvent('wheel', {
+    ctrlKey: true, clientX: wave.x, deltaY: Math.log(0.5) / 0.002, cancelable: true,
+  });
   await expect.poll(async () => Number(await page.locator('.timeline span').last().textContent())).toBeCloseTo(1, 2);
   await expect.poll(() => page.evaluate(() => Object.keys(window.__vsr_test.spectra()).length)).toBe(1);
   await page.waitForTimeout(250);
@@ -398,6 +409,8 @@ test('keyboard selection focus and geometry survive a live resize', async ({ pag
   await expect(page.getByLabel('Start', { exact: true })).toBeFocused();
   await page.getByLabel('Start', { exact: true }).fill('0.2');
   await page.setViewportSize({ width: 800, height: 600 });
+  // Dockview resizes after the browser viewport. Measure both rectangles in the new layout.
+  await expect.poll(async () => required(await page.locator('.wave').boundingBox()).width).toBeLessThan(bounds.width);
   await expect(page.getByLabel('Start', { exact: true })).toBeFocused();
   expect(Number(await page.getByLabel('Start', { exact: true }).inputValue())).toBeCloseTo(0.2, 3);
   expect(Number(await page.getByLabel('End', { exact: true }).inputValue())).toBeCloseTo(0.8, 2);

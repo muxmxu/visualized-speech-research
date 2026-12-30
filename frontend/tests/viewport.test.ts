@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fit as fitViewport, pan, zoom } from '../src/state/viewport';
+import { fit as fitViewport, limitTimeline, pan, zoom } from '../src/state/viewport';
 
 describe('shared viewport', () => {
   it('zooms around the pointer and pans by pixels', () => {
@@ -7,6 +7,21 @@ describe('shared viewport', () => {
     const result = zoom(original, 100, 0.5);
     expect(result.t0 + 100 * result.secondsPerPx).toBeCloseTo(3);
     expect(pan(result, 20).t0).toBeCloseTo(2.6);
+  });
+  it('stops at the whole project even when zooming out off centre', () => {
+    const full = fitViewport(0, 6.969, 995);
+    const magnified = zoom(full, 70, 0.5);
+    const bounded = limitTimeline(zoom(magnified, 900, 12), 995, 6.969);
+    expect(bounded).toEqual(full);
+    expect(limitTimeline(zoom(bounded, 70, 0.5), 995, 6.969)).toEqual(magnified);
+  });
+  it('keeps the plot inside the timeline while panning or resizing', () => {
+    const part = { t0: 2, secondsPerPx: 0.01 };
+    expect(limitTimeline(pan(part, -900), 300, 8)).toEqual({ ...part, t0: 0 });
+    expect(limitTimeline(pan(part, 900), 300, 8)).toEqual({ ...part, t0: 5 });
+    expect(limitTimeline(part, 0, 8)).toEqual(part);
+    expect(limitTimeline(part, 1600, 8)).toEqual(fitViewport(0, 8, 1600));
+    expect(limitTimeline(part, 1600, Infinity)).toEqual(part);
   });
   it('fits an interval to the available width', () => {
     const result = fitViewport(2, 6, 400);

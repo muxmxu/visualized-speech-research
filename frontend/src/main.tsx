@@ -23,7 +23,7 @@ async function start({ share }: { share?: boolean }) {
   }
   // Loaded on demand so that the shared listening page does not download the workbench.
   const { default: App } = await import('./App');
-  root.render(<MantineProvider defaultColorScheme="dark"><Notifications /><App /></MantineProvider>);
+  root.render(<MantineProvider defaultColorScheme="dark" theme={{ defaultRadius: 0 }}><Notifications /><App /></MantineProvider>);
 }
 
 void json<{ share?: boolean }>('/ping').then(start, (error: unknown) => {

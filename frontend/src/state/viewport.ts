@@ -6,6 +6,13 @@ export function zoom(view: Viewport, x: number, factor: number): Viewport {
 export function pan(view: Viewport, pixels: number): Viewport { return { ...view, t0: view.t0 + pixels * view.secondsPerPx }; }
 export function fit(start: number, end: number, width: number): Viewport { return { t0: start, secondsPerPx: Math.max(end - start, 0.001) / Math.max(width, 1) }; }
 
+export function limitTimeline(view: Viewport, width: number, end: number): Viewport {
+  const secondsPerPx = width > 0 ? Math.min(view.secondsPerPx, end / width) : view.secondsPerPx;
+  const t0 = Math.max(0, Math.min(view.t0, end - width * secondsPerPx));
+  if (secondsPerPx === view.secondsPerPx && t0 === view.t0) return view;
+  return { t0, secondsPerPx };
+}
+
 export function timeToX(time: number, view: Viewport): number { return (time - view.t0) / view.secondsPerPx; }
 export function xToTime(x: number, view: Viewport): number { return view.t0 + x * view.secondsPerPx; }
 export function overviewInterval(view: Viewport, plotWidth: number, end: number, overviewWidth: number): [number, number] {

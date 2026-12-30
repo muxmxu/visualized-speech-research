@@ -104,10 +104,17 @@ test('V drag and typed Offset share a single undo and redo sequence', async ({pa
   const dragged = await offset.inputValue();
   expect(Number(dragged)).toBeCloseTo(.25,2);
   await offset.fill('-0.125');
+  // Undo can land before the first session refresh displays the typed value.
+  const undone = page.waitForResponse(r => r.url().endsWith('/undo') && r.ok());
+  await page.route('**/api/session', async route => {
+    await undone;
+    await route.continue();
+  }, { times: 1 });
   const saved = page.waitForResponse(r => r.request().method()==='PATCH' && r.ok());
   await offset.press('Enter');
   await saved;
   await page.keyboard.press('ControlOrMeta+z');
+  await undone;
   await expect(offset).toHaveValue(dragged);
   await page.keyboard.press('ControlOrMeta+z');
   await expect(offset).toHaveValue('0');
