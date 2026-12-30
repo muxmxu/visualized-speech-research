@@ -1,3 +1,4 @@
+import { LanguageSwitch, useText } from '../language';
 import { useEffect, useRef, useState } from 'react';
 import {
   IconArrowLeft, IconChevronLeft, IconChevronRight, IconHeadphones, IconFolderOpen, IconPlayerPlayFilled,
@@ -38,10 +39,12 @@ function useLoad<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
 }
 
 function Loading({ error, label }: { error?: string; label: string }) {
-  return <div className="lr-loading" role="status">{error ? '无法加载 · '+error : label+'…'}</div>;
+  const t = useText('zh');
+  return <div className="lr-loading" role="status">{error ? t('Could not load')+' · '+error : label+'…'}</div>;
 }
 
 export function Listening({ initial, close, ...settings }: Settings & { initial: string; close: () => void }) {
+  const t = useText('zh');
   const [path,setPath] = useState(() => initial || localStorage.getItem('vsr-listening-root') || '');
   const [root,setRoot] = useState(path);
   const [pick,setPick] = useState(!path);
@@ -53,14 +56,15 @@ export function Listening({ initial, close, ...settings }: Settings & { initial:
   const source = current?.root ?? '';
   const metadata = useLoad<Pack>(source, signal => json('/listening/pack',{...body({path:source}),signal}));
   useEffect(() => { if (choices) localStorage.setItem('vsr-listening-root',root); }, [choices,root]);
-  return <div className="listen-room" hidden={!settings.visible} lang="zh-CN">
+  return <div className="listen-room" hidden={!settings.visible}>
     <nav><div className="lr-wrap lr-nav">
-      <div className="lr-brand"><IconHeadphones size={25}/> 对比试听 <span>VSR</span></div>
+      <div className="lr-brand"><IconHeadphones size={25}/> {t('Listening comparison')} <span>VSR</span></div>
       <div className="lr-tools">
-        <button onClick={() => setPick(!pick)} aria-expanded={pick}><IconFolderOpen size={17}/>试听包{choices && choices.length>1 && ' · '+choices.length}</button>
+        <LanguageSwitch initial="zh" />
+        <button onClick={() => setPick(!pick)} aria-expanded={pick}><IconFolderOpen size={17}/>{t('Packs')}{choices && choices.length>1 && ' · '+choices.length}</button>
         <button form="lr-workbench" type="submit" disabled={settings.busy}
           onClick={event => { if (!event.currentTarget.form) close(); }}>
-          <IconArrowLeft size={16}/>工作台
+          <IconArrowLeft size={16}/>{t('Workbench')}
         </button>
       </div>
     </div></nav>
@@ -69,26 +73,27 @@ export function Listening({ initial, close, ...settings }: Settings & { initial:
         <form onSubmit={e => {
           e.preventDefault(); setTarget(''); setRoot(path.trim()); setSearch(''); setPick(false);
         }}>
-          <input placeholder="粘贴试听包、manifest.json、场景目录或 WAV 的路径" aria-label="试听包路径" value={path} onChange={e=>setPath(e.target.value)}/>
-          <button className="lr-primary" disabled={!path.trim()}>打开</button>
+          <input placeholder={t('Paste a pack, manifest.json, scene directory or WAV path')} aria-label={t('Pack path')} value={path} onChange={e=>setPath(e.target.value)}/>
+          <button className="lr-primary" disabled={!path.trim()}>{t('Open')}</button>
         </form>
         {choices && choices.length > 1 && <>
-          <div className="lr-filter"><IconSearch size={16}/><input aria-label="搜索试听包" placeholder="按包名筛选" value={search} onChange={e=>setSearch(e.target.value)}/></div>
+          <div className="lr-filter"><IconSearch size={16}/><input aria-label={t('Search packs')} placeholder={t('Filter by name')} value={search} onChange={e=>setSearch(e.target.value)}/></div>
           <div className="lr-pack-list">{choices.filter(p=>p.name.toLowerCase().includes(search.toLowerCase())).map(p=>
             <button key={p.root} title={p.root} aria-pressed={p.root===source}
               onClick={() => { setTarget(p.root); setPick(false); }}>{p.name}</button>)}</div>
         </>}
       </div>}
-      {!root && <div className="lr-empty"><IconWaveSine size={52}/><h1>打开一组试听音频</h1>
-        <p>选择含场景清单 manifest.json 的目录，或从工作台的 Files 双击 comparison.toml。</p></div>}
+      {!root && <div className="lr-empty"><IconWaveSine size={52}/><h1>{t('Open a listening pack')}</h1>
+        <p>{t('Choose a folder containing manifest.json or double-click comparison.toml in the workbench Files panel.')}</p></div>}
       {root && (metadata?.data && current ? <Comparison key={root+source} choice={current} pack={metadata.data} {...settings} visible={settings.visible && !pick}/>
-        : <Loading error={library?.error ?? metadata?.error} label="正在读取试听包"/>)}
+        : <Loading error={library?.error ?? metadata?.error} label={t('Reading pack')}/>)}
     </div>
   </div>;
 }
 
 type Pick = { active:number; pair:Pair; dual:boolean; showSpectrum:boolean };
 function Comparison({ choice, pack, ...settings }: Settings & { choice:PackChoice; pack:Pack }) {
+  const t = useText('zh');
   const {config,scenes}=pack;
   const [index,setIndex]=useState(choice.scene ?? 0);
   const [filter,setFilter]=useState('');
@@ -108,16 +113,16 @@ function Comparison({ choice, pack, ...settings }: Settings & { choice:PackChoic
   return <>
     <div className="lr-title">
       <div><h1>{config.title || choice.name}</h1>{config.question && <p>{config.question}</p>}</div>
-      <span>{scenes.length} 个场景 · {config.conditions.length} 个条件</span>
+      <span>{scenes.length} {t(scenes.length === 1 ? 'scene' : 'scenes')} · {config.conditions.length} {t(config.conditions.length === 1 ? 'condition' : 'conditions')}</span>
     </div>
     <div className="lr-layout">
       <aside className="lr-card">
-        <div className="lr-side-head"><strong>场景 <small>{shown.length}</small></strong>
-          {references.length>1 && <select aria-label="筛选反射系数" value={filter} onChange={e=>{
+        <div className="lr-side-head"><strong>{t('Scenes')} <small>{shown.length}</small></strong>
+          {references.length>1 && <select aria-label={t('Filter by reflection coefficient')} value={filter} onChange={e=>{
             const value=e.target.value;
             setFilter(value);
             if (value && String(scene.r)!==value) setIndex(scenes.findIndex(s=>String(s.r)===value));
-          }}><option value="">全部 r</option>{references.map(r=><option key={r} value={r}>r = {r}</option>)}</select>}
+          }}><option value="">{t('All r')}</option>{references.map(r=><option key={r} value={r}>r = {r}</option>)}</select>}
         </div>
         <div className="lr-scenes">{shown.map(({s,i})=>
           <button key={s.dir} aria-current={i===index} title={s.sample_id || s.dir} onClick={()=>setIndex(i)}>
@@ -129,15 +134,15 @@ function Comparison({ choice, pack, ...settings }: Settings & { choice:PackChoic
           <div className="lr-summary">
             <div><b>{number(index)}</b> <strong>{scene.sample_id || scene.dir}</strong>
               {scene.r!==null && <small>r = {scene.r}</small>}</div>
-            <div><button aria-label="上一场景" disabled={at===0} onClick={()=>step(-1)}><IconChevronLeft size={18}/></button>
-              <button aria-label="下一场景" disabled={at===shown.length-1} onClick={()=>step(1)}><IconChevronRight size={18}/></button></div>
+            <div><button aria-label={t('Previous scene')} disabled={at===0} onClick={()=>step(-1)}><IconChevronLeft size={18}/></button>
+              <button aria-label={t('Next scene')} disabled={at===shown.length-1} onClick={()=>step(1)}><IconChevronRight size={18}/></button></div>
           </div>
           {data?.data ? <Audition key={index} {...settings} pack={pack} tracks={data.data} index={index} path={choice.root}
             pick={pick} setPick={setPick} step={step} gain={gain} muted={muted} setGain={setGain} setMuted={setMuted}/> :
-            <Loading error={data?.error} label="正在加载当前场景"/>}
+            <Loading error={data?.error} label={t('Loading scene')}/>}
         </div>
         <details className="lr-card lr-details">
-          <summary>实验详情与来源</summary>
+          <summary>{t('Experiment details and sources')}</summary>
           <div>
             <p>{config.context}</p><p>{config.common}</p>
             <p>{readable(scene.speakers)} {scene.info}</p>
@@ -146,9 +151,9 @@ function Comparison({ choice, pack, ...settings }: Settings & { choice:PackChoic
             {config.sections.map((item,i)=><section key={i}><strong>{item.title}</strong>{item.items.map((s,j)=><p key={j}>{s}</p>)}</section>)}
             <p>{config.selection}</p><p>{config.format}</p><p>{config.caption}</p><p>{config.provenance}</p>
             <p>{readable(pack.arms)}</p><p>{pack.base_hash}</p>
-            {data?.data?.map((t,i)=><section key={t.file}><strong>{config.conditions[i].label} · {t.file}</strong>
-              <p>{t.channels} ch · {t.sr} Hz · {t.frames} samples</p><p>{readable(t.source)}</p>
-              <small>{t.sha256 ? 'SHA-256  '+t.sha256 : '未提供文件摘要'}</small></section>)}
+            {data?.data?.map((track,i)=><section key={track.file}><strong>{config.conditions[i].label} · {track.file}</strong>
+              <p>{track.channels} {t('ch')} · {track.sr} Hz · {track.frames} {t('samples')}</p><p>{readable(track.source)}</p>
+              <small>{track.sha256 ? 'SHA-256  '+track.sha256 : t('No file digest provided')}</small></section>)}
           </div>
         </details>
       </main>
@@ -160,6 +165,7 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
   pack:Pack; tracks:Track[]; index:number; path:string; pick:Pick; setPick:(pick:Pick)=>void; step:(n:number)=>void;
   gain:number; muted:boolean; setGain:(v:number)=>void; setMuted:(v:boolean)=>void;
 }) {
+  const t = useText('zh');
   const { active, pair, dual, showSpectrum } = pick;
   const conditions = pack.config.conditions;
   const extent = Math.max(...tracks.map(t=>t.duration));
@@ -273,26 +279,26 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
   const swatch=(i:number)=>i===active?'#008474':'#9aaeb6';
   return <>
     <div className="lr-transport">
-      <button className="lr-primary lr-round" aria-label={playing?'暂停':'播放'} onClick={toggle}>
+      <button className="lr-primary lr-round" aria-label={playing?t('Pause'):t('Play')} onClick={toggle}>
         {playing?<IconPlayerPauseFilled size={17}/>:<IconPlayerPlayFilled size={17}/>}</button>
-      <button aria-label="从头播放" title="Home" onClick={()=>play(active,loop && region?region[0]:0)}><IconPlayerSkipBack size={17}/></button>
+      <button aria-label={t('Play from start')} title="Home" onClick={()=>play(active,loop && region?region[0]:0)}><IconPlayerSkipBack size={17}/></button>
       <span className="lr-clock">{position.toFixed(3)} <small>/ {duration.toFixed(3)} s</small></span>
-      <button aria-pressed={loop} onClick={()=>repeat(!loop,region)} title="L"><IconRepeat size={17}/>循环</button>
+      <button aria-pressed={loop} onClick={()=>repeat(!loop,region)} title="L"><IconRepeat size={17}/>{t('Loop')}</button>
       <span className="lr-spacer"/>
-      <button aria-label={muted?'取消静音':'静音'} title="M" onClick={()=>setMuted(!muted)}>{muted?<IconVolumeOff size={17}/>:<IconVolume size={17}/>}</button>
-      <input type="range" aria-label="试听音量" min={0} max={1} step=".01" value={gain} onChange={e=>{ setGain(e.target.valueAsNumber); setMuted(false); }}/>
-      <button aria-pressed={dual} onClick={setDual}>A/B 对比</button>
+      <button aria-label={muted?t('Unmute'):t('Mute')} title="M" onClick={()=>setMuted(!muted)}>{muted?<IconVolumeOff size={17}/>:<IconVolume size={17}/>}</button>
+      <input type="range" aria-label={t('Listening volume')} min={0} max={1} step=".01" value={gain} onChange={e=>{ setGain(e.target.valueAsNumber); setMuted(false); }}/>
+      <button aria-pressed={dual} onClick={setDual}>{t('Compare A/B')}</button>
       <button aria-pressed={showSpectrum} onClick={()=>{ setRequested(true); setPick({...pick,showSpectrum:!showSpectrum}); }}>
-        <IconWaveSine size={17}/>频谱</button>
+        <IconWaveSine size={17}/>{t('Spectrogram')}</button>
     </div>
-    {region && <div className="lr-selection">选段 {seconds(region[0])} – {seconds(region[1])}
-      <button onClick={()=>repeat(false,null)} title="Esc"><IconX size={14}/>清除</button></div>}
+    {region && <div className="lr-selection">{t('Selection')} {seconds(region[0])} – {seconds(region[1])}
+      <button onClick={()=>repeat(false,null)} title="Esc"><IconX size={14}/>{t('Clear')}</button></div>}
     {dual && <div className="lr-pickers">{pair.map((v,slot)=>
       <label key={slot}><button aria-pressed={v===active} onClick={()=>play(v)}>{slot?'B':'A'} <IconPlayerPlayFilled size={12}/></button>
-        <select aria-label={slot?'B 条件':'A 条件'} value={v} onChange={e=>choose(slot,Number(e.target.value))}>
+        <select aria-label={slot?t('Condition B'):t('Condition A')} value={v} onChange={e=>choose(slot,Number(e.target.value))}>
           {conditions.map((c,i)=><option key={c.id} value={i}>{c.label}</option>)}
         </select></label>)}</div>}
-    <div className="lr-overview"><div className="lr-row lr-top"><small>{dual?'A / B 切换试听':'点击条件切换试听'}</small><Axis range={[0,extent]}/></div>
+    <div className="lr-overview"><div className="lr-row lr-top"><small>{dual?t('Switch between A and B'):t('Select a condition to listen')}</small><Axis range={[0,extent]}/></div>
       <div className="lr-rows" ref={rows}>{displayed.map((i,slot)=>{
         const c=conditions[i],track=tracks[i];
         return <div key={c.id} className="lr-row lr-track" data-current={active===i}>
@@ -300,27 +306,27 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
             <span className="lr-num">{active===i && playing?<IconPlayerPauseFilled size={12}/>:dual?(slot?'B':'A'):c.label.startsWith(number(i)+' ')?<IconPlayerPlayFilled size={12}/>:number(i)}</span>
             <span><strong>{c.label}</strong><small>{c.note}</small></span>
           </button>
-          <Plot {...plotProps} range={[0,extent]} label={'波形 '+c.label} choose={(t,end)=>select(i,t,end)}>
+          <Plot {...plotProps} range={[0,extent]} label={t('Waveform') + ' '+c.label} choose={(t,end)=>select(i,t,end)}>
             <div className="lr-envelope" style={{width:track.duration/extent*100+'%'}}><Wave track={track} color={swatch(i)}/></div>
           </Plot>
         </div>;
       })}</div>
     </div>
     <form id="lr-workbench" className="lr-bottom" onSubmit={event=>{ event.preventDefault(); openWorkbench(); }}>
-      <span title={conditions[active].note}>当前 · {conditions[active].label}</span>
-      <button type="button" aria-expanded={help} onClick={()=>setHelp(!help)}>快捷键</button>
-      <button type="submit" disabled={busy}>{dual?'编辑 A/B':'编辑当前音频'} ↗</button>
+      <span title={conditions[active].note}>{t('Current')} · {conditions[active].label}</span>
+      <button type="button" aria-expanded={help} onClick={()=>setHelp(!help)}>{t('Shortcuts')}</button>
+      <button type="submit" disabled={busy}>{dual?t('Edit A/B'):t('Edit current audio')} ↗</button>
     </form>
-    {help && <p className="lr-hint">空格 播放或暂停 · 1–9 切换条件 · A / B 切换对比 · ↑ ↓ 切换场景 · ← → 跳转一秒 · 拖动选段循环 · Esc 清除 · M 静音 · L 循环</p>}
+    {help && <p className="lr-hint">{t('Space play or pause · 1–9 select condition · A / B compare · ↑ ↓ change scene · ← → skip one second · Drag to loop · Esc clear · M mute · L loop')}</p>}
     {showSpectrum && <section className="lr-spectrum">
       <div className="lr-spec-tools">
-        <Scale label="时间" extent={extent} range={time} change={setTime}/>
-        <Scale label="频率" extent={maxHz} range={frequency} change={setFrequency}/>
-        <button disabled={!region} onClick={()=>{ if(region) setTime(region); }}>放大选段</button>
-        <button onClick={()=>{setTime([0,extent]); setFrequency([0,maxHz]);}}>恢复全图</button>
+        <Scale label={t('Time')} extent={extent} range={time} change={setTime}/>
+        <Scale label={t('Frequency')} extent={maxHz} range={frequency} change={setFrequency}/>
+        <button disabled={!region} onClick={()=>{ if(region) setTime(region); }}>{t('Zoom to selection')}</button>
+        <button onClick={()=>{setTime([0,extent]); setFrequency([0,maxHz]);}}>{t('Reset view')}</button>
       </div>
       {spectra?.data ? <>
-        <div className="lr-spec-key"><span>{hover===null?'Shift + 拖动平移':seconds(hover)}</span>
+        <div className="lr-spec-key"><span>{hover===null?t('Shift + drag to pan'):seconds(hover)}</span>
           <span>{spectra.data.high-80} <i style={{background:gradient}}/> {spectra.data.high} dBFS</span>
         </div>
         {focus.map((i,k)=>{
@@ -332,7 +338,7 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
             <div className="lr-grid">
               <div className="lr-freq">{Array.from({length:track.channels},(_,c)=>
                 <span key={c}>{hz(frequency[1])}<b>{track.channels===1?'Mono':c?'R':'L'}</b>{hz(frequency[0])}</span>)}</div>
-              <Plot {...plotProps} range={time} label={'频谱 '+conditions[i].label} choose={(t,end)=>select(i,t,end)} pan={(x,y)=>{
+              <Plot {...plotProps} range={time} label={t('Spectrogram') + ' '+conditions[i].label} choose={(t,end)=>select(i,t,end)} pan={(x,y)=>{
                 setTime(old=>moveRange(old,extent,(old[1]-old[0])*x));
                 setFrequency(old=>moveRange(old,maxHz,(old[1]-old[0])*y));
               }}>
@@ -342,8 +348,8 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
             </div>
           </div>;
         })}
-        <small>同一场景共用色标。若 WAV 已分别归一化，颜色仅表示当前文件的电平。</small>
-      </> : <Loading error={spectra?.error} label="正在计算同场景频谱"/>}
+        <small>{t('All tracks in this scene share a color scale. If WAV files were normalized separately, colors reflect each file’s own levels.')}</small>
+      </> : <Loading error={spectra?.error} label={t('Computing scene spectrograms')}/>}
     </section>}
   </>;
 }

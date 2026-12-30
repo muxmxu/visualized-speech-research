@@ -1,3 +1,4 @@
+import { message, useText } from '../language';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import uPlot from 'uplot';
 import { notifications } from '@mantine/notifications';
@@ -12,7 +13,8 @@ import type { TfSelection } from '../state/tfSelection';
 type Method = 'frame' | 'welch' | 'full';
 type Statistic = 'mean' | 'median' | 'p10' | 'p90' | 'max';
 type Unit = 'dbfs' | 'db_per_hz';
-export interface Curve { id: string; label: string; frequencies: number[]; values: number[] }
+type SpectrumStat = Statistic | 'frame' | 'full';
+export interface Curve { id: string; label: string; stat?: SpectrumStat; frequencies: number[]; values: number[] }
 export interface AnalyzerSpectrumResult { id: string; lane: string; label: string; unit: string; curves: Curve[] }
 type AnalysisLane = Pick<Lane, 'id' | 'name' | 'sr' | 'samples' | 'offset' | 'version'>;
 type AnalysisView = Pick<SpectralView, 'n_fft' | 'win_length' | 'hop' | 'window' | 'window_param'>;
@@ -31,12 +33,13 @@ export function alignedCurves(curves: Curve[], logarithmic: boolean): uPlot.Alig
 }
 const palette = ['#4aa3ff', '#3ddc97', '#ffd166', '#ef88c3', '#b4a2ff', '#ff986b'];
 
-export function FrequencyAnalysis({ visible, playing, lanes, views, selectedView, channels, selection, playhead, hoverTime, tfSelection, analyzerSpectra, selectedSpectrum, onSelectSpectrum }: {
+export function FrequencyAnalysis({ visible, playing, lanes, views, selectedView, channels, selection, playhead, seek, tfSelection, analyzerSpectra, selectedSpectrum, onSelectSpectrum }: {
   visible: boolean; playing: boolean; lanes: Lane[]; views: SpectralView[]; selectedView: string; channels: Record<string, number>;
-  selection: [number, number] | null; tfSelection?: TfSelection | null; playhead: number; hoverTime: { time: number; laneId: string; channel: number } | null;
+  selection: [number, number] | null; tfSelection?: TfSelection | null; playhead: number; seek: (seconds: number) => void;
   analyzerSpectra: AnalyzerSpectrumResult[]; selectedSpectrum: string; onSelectSpectrum: (id: string) => void;
 }) {
-  const [method, setMethod] = useState<Method>('frame');
+  const t = useText();
+  const [mode, setMode] = useState<Method | 'auto'>('auto');
   const [stats, setStats] = useState<Statistic[]>(['mean']);
   const [unit, setUnit] = useState<Unit>('dbfs');
   const [activeOnly, setActiveOnly] = useState(false);
@@ -64,18 +67,14 @@ export function FrequencyAnalysis({ visible, playing, lanes, views, selectedView
   };
   const copy = () => {
     const table = alignedCurves(curves, false);
-    const rows = [['Hz', ...curves.map(c => c.label + ' (' + displayUnit + ')')].join('\t')];
+    const rows = [['Hz', ...curves.map(c => c.label + (c.stat ? ' · ' + c.stat : '') + ' (' + displayUnit + ')')].join('\t')];
     for (let i = 0; i < table[0].length; i++) rows.push(table.map(column => column[i]).join('\t'));
-    void navigator.clipboard.writeText(rows.join('\n')).then(() => notifications.show({ message: 'Spectrum copied' }));
+    void navigator.clipboard.writeText(rows.join('\n')).then(() => notifications.show({ message: message('Spectrum copied') }));
   };
   const frequencySelection = analyzerSpectrum ? null : tfSelection;
   const [pending, setPending] = useState(false);
   const plotRoot = useRef<HTMLDivElement>(null);
   const plot = useRef<uPlot | null>(null);
-  const center = tfSelection ? (tfSelection.t0 + tfSelection.t1) / 2 : selection ? (selection[0] + selection[1]) / 2 : playhead;
-  const time = method === 'frame' ? hoverTime?.time ?? (playing ? Math.floor(playhead * 12) / 12 : center) : 0;
-  const hoverLane = method === 'frame' ? hoverTime?.laneId : undefined;
-  const hoverChannel = method === 'frame' ? hoverTime?.channel : undefined;
   const analysisKey = JSON.stringify(lanes.filter(lane => !tfSelection || lane.id === tfSelection.laneId).flatMap(lane => {
     const view = views.find(item => item.id === (tfSelection?.viewId ?? selectedView) && item.laneId === lane.id) ?? views.find(item => item.laneId === lane.id);
     if (!view) return [];
@@ -84,29 +83,50 @@ export function FrequencyAnalysis({ visible, playing, lanes, views, selectedView
   }));
   const chosenViews = useMemo(() => JSON.parse(analysisKey) as AnalysisSource[], [analysisKey]);
   const analysisSelection = tfSelection ? [tfSelection.t0, tfSelection.t1] as [number, number] : selection;
-  const selectionKey = JSON.stringify(analysisSelection);
+  const selectionKey = JSON.stringify(analysisSelection && analysisSelection[1] > analysisSelection[0] ? analysisSelection : null);
   const timeSelection = useMemo(() => JSON.parse(selectionKey) as [number, number] | null, [selectionKey]);
+  const ranges = useMemo(() => chosenViews.flatMap(({ lane, view }) => {
+    const start = timeSelection ? Math.max(timeSelection[0], lane.offset) : lane.offset;
+    const end = Math.min(timeSelection ? timeSelection[1] : Infinity, lane.offset + lane.samples / lane.sr);
+    const count = sampleIndex(end, lane.offset, lane.sr) - sampleIndex(start, lane.offset, lane.sr);
+    return count > 0 ? [{ lane, view, start, end, count }] : [];
+  }), [chosenViews, timeSelection]);
+  // A short interval still has a spectrum, but cannot contain a complete Welch window.
+  const method = mode !== 'auto' ? mode : !timeSelection ? 'frame'
+    : ranges.some(({ count, view }) => count < view.win_length) ? 'full' : 'welch';
+  const tracking = playing && method === 'frame';
+  const [sampledTime, setSampledTime] = useState(playhead);
+  const latest = useRef({ playhead, pending });
+  latest.current = { playhead, pending };
+  useEffect(() => {
+    if (!tracking || !visible || analyzerSpectrum) return;
+    setSampledTime(latest.current.playhead);
+    // Let a slow response reach the chart, then skip straight to the current playhead.
+    const timer = window.setInterval(() => {
+      if (!latest.current.pending) setSampledTime(latest.current.playhead);
+    }, 1000 / 12);
+    return () => window.clearInterval(timer);
+  }, [tracking, visible, analyzerSpectrum]);
+  const time = method === 'frame' ? tracking ? sampledTime : playhead : 0;
+  const [draft, setDraft] = useState<string | null>(null);
   useEffect(() => {
     if (!visible || analyzerSpectrum) return;
     const controller = new AbortController();
-    const eligible = chosenViews.filter(({ lane, view }) => {
-      const start = timeSelection ? Math.max(timeSelection[0], lane.offset) : lane.offset;
-      const end = timeSelection ? Math.min(timeSelection[1], lane.offset + lane.samples / lane.sr) : lane.offset + lane.samples / lane.sr;
-      return method === 'frame' ? time >= lane.offset && time < lane.offset + lane.samples / lane.sr : end > start && (method !== 'welch' || Math.min(lane.samples, sampleIndex(end, lane.offset, lane.sr)) - Math.max(0, sampleIndex(start, lane.offset, lane.sr)) >= view.win_length);
-    });
-    if (!eligible.length) { setResult(old => ({ ...old, curves: [] })); setPending(false); return () => controller.abort(); }
+    const eligible = method === 'frame'
+      ? chosenViews.filter(({ lane }) => time >= lane.offset && sampleIndex(time, lane.offset, lane.sr) < lane.samples)
+        .map(source => ({ ...source, start: time, end: time + 1 / source.lane.sr }))
+      : ranges.filter(({ count, view }) => method === 'full' || count >= view.win_length);
+    if (!eligible.length) { setResult({ curves: [], unit: 'dBFS' }); setPending(false); return () => controller.abort(); }
     setPending(true);
-    void Promise.all(eligible.map(async ({ lane, view }) => {
-      const start = timeSelection ? Math.max(timeSelection[0], lane.offset) : lane.offset;
-      const end = timeSelection ? Math.min(timeSelection[1], lane.offset + lane.samples / lane.sr) : lane.offset + lane.samples / lane.sr;
-      const params = { t0: method === 'frame' ? time : start, t1: method === 'frame' ? time + 1 / lane.sr : end,
-        channel: tfSelection ? tfSelection.channel : overrideId === lane.id && override >= 0 ? override : hoverLane === lane.id ? hoverChannel : channels[lane.id] ?? 0, method, n_fft: view.n_fft, win_length: view.win_length, hop: view.hop,
+    const analyze = () => Promise.all(eligible.map(async ({ lane, view, start, end }) => {
+      const params = { t0: start, t1: end,
+        channel: tfSelection ? tfSelection.channel : overrideId === lane.id && override >= 0 ? override : channels[lane.id] ?? 0, method, n_fft: view.n_fft, win_length: view.win_length, hop: view.hop,
         window: method === 'full' ? 'boxcar' : view.window, window_param: view.window_param, stats, unit, active_only: activeOnly };
       const response = await request(`/lanes/${lane.id}/spectrum`, { ...body(params), signal: controller.signal });
       const { arrays, header } = decodeFrame(await response.arrayBuffer());
       const data = arrays as Record<string, FrameArray>;
       const frequencies = Array.from(data.freqs.data); const values = data.values.data;
-      const curves = (header.stats as string[]).map((stat, index) => ({ id: `${lane.id}:${stat}`, label: `${lane.name} · ${stat}`, frequencies, values: Array.from(values.slice(index * frequencies.length, (index + 1) * frequencies.length)) }));
+      const curves = (header.stats as SpectrumStat[]).map((stat, index) => ({ id: `${lane.id}:${stat}`, label: lane.name, stat, frequencies, values: Array.from(values.slice(index * frequencies.length, (index + 1) * frequencies.length)) }));
       return { lane: lane.id, curves, peak: header.peak as string | null, unit: { dbfs: 'dBFS', db_per_hz: 'dB/Hz', db: 'dB' }[header.unit as 'dbfs' | 'db_per_hz' | 'db'] };
     })).then(results => {
       if (controller.signal.aborted) return;
@@ -114,19 +134,31 @@ export function FrequencyAnalysis({ visible, playing, lanes, views, selectedView
       setResult({ curves: results.flatMap(item => item.curves), unit: primary.unit, peak: primary.peak ?? undefined });
       setPending(false);
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) { setResult(old => ({ ...old, curves: [] })); setPending(false); if (error instanceof NetworkError) notifications.show({ title: 'Request failed', message: error.message, color: 'red' }); else if (!(error instanceof ApiError)) throw error; }
+      if (controller.signal.aborted) return;
+      setResult(old => ({ ...old, curves: [] }));
+      setPending(false);
+      if (error instanceof NetworkError) notifications.show({ title: message('Request failed'), message: error.message, color: 'red' });
+      else if (!(error instanceof ApiError)) throw error;
     });
+    // A drag can change the interval every animation frame. Coalesce it before starting DSP.
+    if (method !== 'frame' && timeSelection) {
+      const timer = window.setTimeout(() => void analyze(), 85);
+      return () => { window.clearTimeout(timer); controller.abort(); };
+    }
+    void analyze();
     return () => controller.abort();
-  }, [visible, chosenViews, channels, timeSelection, time, method, stats, unit, activeOnly, hoverLane, hoverChannel, tfSelection?.channel, analyzerSpectrum, overrideId, override]);
+  }, [visible, timeSelection, chosenViews, channels, ranges, time, method, mode, stats, unit, activeOnly, tfSelection?.channel, analyzerSpectrum, overrideId, override]);
   useEffect(() => {
     const root = plotRoot.current; if (!root || !curves.length) return;
     const data = alignedCurves(curves, logarithmic);
     const options: uPlot.Options = {
       width: Math.max(1, root.clientWidth), height: Math.max(100, root.clientHeight),
       scales: { x: { time: false, distr: logarithmic ? 3 : 1, ...(frequencySelection ? { range: [logarithmic ? Math.max(frequencySelection.f_lo, 1e-6) : frequencySelection.f_lo, frequencySelection.f_hi] as [number, number] } : {}) }, y: { auto: true } },
-      axes: [{ label: 'Frequency (Hz)', stroke: '#d7dbe0', grid: { stroke: '#343941', width: 1 } },
+      axes: [{ label: t('Frequency (Hz)'), stroke: '#d7dbe0', grid: { stroke: '#343941', width: 1 } },
         { label: displayUnit, stroke: '#d7dbe0', grid: { stroke: '#343941', width: 1 } }],
-      series: [{}, ...curves.map((curve, index) => ({ label: curve.label, stroke: palette[index % palette.length], width: 1.5, spanGaps: true,
+      series: [{ label: 'Hz' }, ...curves.map((curve, index) => ({
+        label: curve.stat ? curve.label + ' · ' + t(curve.stat) : curve.label,
+        stroke: palette[index % palette.length], width: 1.5, spanGaps: true,
         ...(style === 'line' ? {} : { fill: palette[index % palette.length] + (style === 'bars' ? 'aa' : '44'), fillTo: -Infinity }),
         ...(style === 'bars' ? { paths: uPlot.paths.bars?.({ size: [.9, 12] }) } : {}) }))],
       legend: { show: true },
@@ -135,34 +167,50 @@ export function FrequencyAnalysis({ visible, playing, lanes, views, selectedView
     const observer = new ResizeObserver(() => chart.setSize({ width: Math.max(1, root.clientWidth), height: Math.max(100, root.clientHeight) }));
     observer.observe(root);
     return () => { observer.disconnect(); chart.destroy(); plot.current = null; };
-  }, [curves, style, logarithmic, displayUnit, frequencySelection?.f_lo, frequencySelection?.f_hi]);
+  }, [t, curves, style, logarithmic, displayUnit, frequencySelection?.f_lo, frequencySelection?.f_hi]);
   return <div className="frequency-analysis">
     <div className="frequency-controls">
-      {analyzerSpectra.length > 0 && <label>Spectrum source <select value={analyzerSpectrum?.id ?? ''} onChange={event => onSelectSpectrum(event.currentTarget.value)}>
-        <option value="">Lane analysis</option>
+      {analyzerSpectra.length > 0 && <label>{t('Spectrum source')} <select value={analyzerSpectrum?.id ?? ''} onChange={event => onSelectSpectrum(event.currentTarget.value)}>
+        <option value="">{t('Lane analysis')}</option>
         {analyzerSpectra.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select></label>}
-      {!analyzerSpectrum && <><label>Method <select aria-label="Analysis method" value={method} onChange={event => setMethod(event.target.value as Method)}><option value="frame">Frame</option><option value="welch">Welch</option><option value="full">Full</option></select></label>
-      {method === 'welch' && <><label>Unit <select aria-label="Analysis unit" value={unit} onChange={event => setUnit(event.target.value as Unit)}><option value="dbfs">dBFS</option><option value="db_per_hz">dB/Hz</option></select></label><label><input type="checkbox" checked={activeOnly} onChange={event => setActiveOnly(event.target.checked)} /> Active only</label>
-        {(['mean', 'median', 'p10', 'p90', 'max'] as Statistic[]).map(stat => <label key={stat}><input type="checkbox" checked={stats.includes(stat)} onChange={event => setStats(old => event.target.checked ? [...old, stat] : old.length > 1 ? old.filter(value => value !== stat) : old)} /> {stat}</label>)}</>}</>}
-      <label>Frequency axis <select aria-label="Frequency axis" value={logarithmic ? 'log' : 'linear'} onChange={event => setLogarithmic(event.target.value === 'log')}><option value="linear">Linear</option><option value="log">Log</option></select></label>
-      {!analyzerSpectrum && !tfSelection && currentLane && currentLane.channels > 1 && <label>Channel
-        <select aria-label="Spectrum channel" value={override} onChange={e => setChannel(Number(e.target.value))}>
-          <option value={-1}>Auto</option>{Array.from({length:currentLane.channels}, (_, i) => <option key={i} value={i}>{i+1}</option>)}
+      {!analyzerSpectrum && <><label title={t('Auto follows the playhead. Drag on a lane to analyze an interval. Click to return to a single frame.')}>{t('Method')} <select aria-label={t('Analysis method')} value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
+        <option value="auto">{t('Auto')}</option><option value="frame">{t('Frame')}</option><option value="welch">Welch</option><option value="full">{t('Full')}</option></select></label>
+      {method === 'frame' ? <label className="analysis-scope">{mode === 'auto' ? t('Frame') : t('Playhead')}
+        <input type="number" step="any" aria-label={t('Frame time (s)')} disabled={tracking}
+          value={draft ?? time.toFixed(6)} onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') e.currentTarget.blur();
+            if (e.key === 'Escape') setDraft(null);
+          }}
+          onBlur={e => {
+            if (draft !== null && e.currentTarget.value !== '' && !tracking) seek(e.currentTarget.valueAsNumber);
+            setDraft(null);
+          }}/> s
+      </label> : <span className="analysis-scope">
+        {mode === 'auto' && (method === 'welch' ? 'Welch · ' : t('Full') + ' · ')}{timeSelection
+          ? timeSelection[0].toFixed(3) + ' – ' + timeSelection[1].toFixed(3) + ' s' : t('Whole lane')}
+      </span>}
+      {method === 'welch' && <><label>{t('Unit')} <select aria-label={t('Analysis unit')} value={unit} onChange={event => setUnit(event.target.value as Unit)}><option value="dbfs">dBFS</option><option value="db_per_hz">dB/Hz</option></select></label><label><input type="checkbox" checked={activeOnly} onChange={event => setActiveOnly(event.target.checked)} /> {t('Active only')}</label>
+        {(['mean', 'median', 'p10', 'p90', 'max'] as Statistic[]).map(stat => <label key={stat}><input type="checkbox" checked={stats.includes(stat)} onChange={event => setStats(old => event.target.checked ? [...old, stat] : old.length > 1 ? old.filter(value => value !== stat) : old)} /> {t(stat)}</label>)}</>}</>}
+      <label title={t('Frequency axis')}>{t('Axis')} <select aria-label={t('Frequency axis')} value={logarithmic ? 'log' : 'linear'} onChange={event => setLogarithmic(event.target.value === 'log')}><option value="linear">{t('Linear')}</option><option value="log">{t('Log')}</option></select></label>
+      {!analyzerSpectrum && !tfSelection && currentLane && currentLane.channels > 1 && <label>{t('Channel')}
+        <select aria-label={t('Spectrum channel')} value={override} onChange={e => setChannel(Number(e.target.value))}>
+          <option value={-1}>{t('Auto')}</option>{Array.from({length:currentLane.channels}, (_, i) => <option key={i} value={i}>{i+1}</option>)}
         </select></label>}
-      <select aria-label="Spectrum style" value={style} onChange={e => setStyle(e.target.value)}>
-        <option value="line">Line</option><option value="area">Area</option><option value="bars">Bars</option>
+      <select aria-label={t('Spectrum style')} value={style} onChange={e => setStyle(e.target.value)}>
+        <option value="line">{t('Line')}</option><option value="area">{t('Area')}</option><option value="bars">{t('Bars')}</option>
       </select>
-      <label title="Subtract a reference level from displayed values">Ref
-        <input aria-label="Spectrum reference" type="number" value={reference} onChange={e => setReference(Number(e.target.value))}/> dB</label>
-      <button disabled={held.length === 8 || !live.length || pending} onClick={hold}>Hold</button>
-      {held.map(({slot,unit}) => <button key={slot} title={'Remove hold ' + slot + ' (' + unit + ')'}
+      <label title={t('Subtract a reference level from displayed values')}>{t('Ref')}
+        <input aria-label={t('Spectrum reference')} type="number" value={reference} onChange={e => setReference(Number(e.target.value))}/> dB</label>
+      <button disabled={held.length === 8 || !live.length || pending} onClick={hold}>{t('Hold')}</button>
+      {held.map(({slot,unit}) => <button key={slot} title={t('Remove hold') + ' ' + slot + ' (' + unit + ')'}
         onClick={() => setHeld(held.filter(set => set.slot !== slot))}>H{slot} ×</button>)}
-      <button disabled={!curves.length} onClick={copy}>Copy TSV</button>
-      {!analyzerSpectrum && live.length > 0 && result.peak && <span className="lab-peak" title="Strongest non-DC peak · first statistic">{result.peak}</span>}
-      {!analyzerSpectrum && pending && !live.length && <span role="status">Analyzing…</span>}
+      <button disabled={!curves.length} onClick={copy}>{t('Copy TSV')}</button>
+      {!analyzerSpectrum && live.length > 0 && result.peak && <span className="lab-peak" title={t('Strongest non-DC peak · first statistic')}>{result.peak}</span>}
+      {!analyzerSpectrum && pending && !live.length && <span role="status">{t('Analyzing…')}</span>}
     </div>
-    <div className="frequency-plot" ref={plotRoot} aria-label="Frequency analysis plot" data-curve-ids={curves.map(curve => curve.id).join(',')} data-unit={displayUnit} data-series-count={curves.length} data-point-count={analyzerSpectrum?.curves.at(0)?.frequencies.length} />
-    {!curves.length && !pending && <div className="frequency-empty">No spectrum available for the current time or selection.</div>}
+    <div className="frequency-plot" ref={plotRoot} aria-label={t('Frequency analysis plot')} data-curve-ids={curves.map(curve => curve.id).join(',')} data-unit={displayUnit} data-series-count={curves.length} data-point-count={analyzerSpectrum?.curves.at(0)?.frequencies.length} />
+    {!curves.length && !pending && <div className="frequency-empty">{t('No spectrum available for the current time or selection.')}</div>}
   </div>;
 }

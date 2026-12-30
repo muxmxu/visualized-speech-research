@@ -1,3 +1,4 @@
+import { useText } from '../language';
 import { useRef } from 'react';
 import type { PointerEvent } from 'react';
 import type { Lane, LaneEdit } from '../api/types';
@@ -9,6 +10,7 @@ export function SpectralBrush({ lane, channel, config, view, diameter, disabled,
   lane: Lane; channel: number; config: SpectralView; view: Viewport; diameter: number;
   disabled: boolean; commit: (edit: LaneEdit) => void;
 }) {
+  const t = useText();
   const cursor = useRef<HTMLDivElement>(null);
   const stroke = useRef<[number, number][]>([]);
   const radius = diameter / 2;
@@ -54,7 +56,7 @@ export function SpectralBrush({ lane, channel, config, view, diameter, disabled,
     } });
   }
   return <div className="brush-surface">
-    <canvas aria-label="Spectral eraser" onPointerDown={event => {
+    <canvas aria-label={t('Spectral eraser')} onPointerDown={event => {
       if (disabled || event.button !== 0 || !event.isPrimary) return;
       event.stopPropagation();
       const canvas = event.currentTarget;

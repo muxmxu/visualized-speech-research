@@ -1,3 +1,4 @@
+import { message, useText } from '../language';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { notifications } from '@mantine/notifications';
 import { ApiError, request } from '../api/client';
@@ -11,10 +12,12 @@ import { viewScale } from '../state/spectralViews';
 import type { ViewConfig } from '../state/spectralViews';
 import type { Viewport } from '../state/viewport';
 
-export function SpectralLane({ lane, config, view, channel, onFrame, children }: {
+export function SpectralLane({ lane, config, view, channel, onFrame, onSelectChannel, children }: {
   lane: SessionLane; config: ViewConfig; view: Viewport; channel: number; children?: React.ReactNode;
+  onSelectChannel: () => void;
   onFrame: (id: string, channel: number, frame: SpectralFrame | null, element: HTMLElement | null) => void;
 }) {
+  const t = useText();
   const element = useRef<HTMLDivElement>(null);
   const current = useRef({ lane, config, view, channel });
   current.current = { lane, config, view, channel };
@@ -49,7 +52,7 @@ export function SpectralLane({ lane, config, view, channel, onFrame, children }:
         } else onFrame(settings.id, selected, { ...grid, mel, dtype: 'f16', data: packet.data as Uint16Array }, target);
       }).catch((error: unknown) => {
         // request() has already shown the notification for an ApiError.
-        if (!(error instanceof DOMException && error.name === 'AbortError') && !(error instanceof ApiError)) notifications.show({ title: 'Request failed', message: String(error), color: 'red' });
+        if (!(error instanceof DOMException && error.name === 'AbortError') && !(error instanceof ApiError)) notifications.show({ title: message('Request failed'), message: String(error), color: 'red' });
       });
     });
     schedule.current = updates;
@@ -58,7 +61,7 @@ export function SpectralLane({ lane, config, view, channel, onFrame, children }:
     return () => { observer.disconnect(); updates.dispose(); requestController.current?.abort(); schedule.current = null; onFrame(config.id, channel, null, null); };
   }, [lane.id, lane.version, lane.offset, config.id, channel, onFrame]);
   useLayoutEffect(() => { requestController.current?.abort(); schedule.current?.change(view); }, [view, transformParams, config.f_lo, config.f_hi]);
-  return <div className="spectral-surface" ref={element} aria-label={`${lane.kind === 'feature' ? 'Feature' : 'Spectrogram'} ${lane.name}`}>{children}</div>;
+  return <div className="spectral-surface" ref={element} onPointerDown={e => { if (e.button === 0) onSelectChannel(); }} aria-label={`${lane.kind === 'feature' ? t('Feature') : t('Spectrogram')} ${lane.name}`}>{children}</div>;
 }
 
 type Label = { position: number; value: string };

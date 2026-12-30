@@ -1,3 +1,4 @@
+import { message, useText } from '../language';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { notifications } from '@mantine/notifications';
 import { IconDownload, IconPlus, IconX } from '@tabler/icons-react';
@@ -36,7 +37,7 @@ function downloadCsv(columns: string[], rows: DatasetRow[]) {
 }
 
 function report(error: unknown) {
-  if (!(error instanceof ApiError)) notifications.show({ title: 'Dataset request failed', message: String(error), color: 'red' });
+  if (!(error instanceof ApiError)) notifications.show({ title: message('Dataset request failed'), message: String(error), color: 'red' });
 }
 
 function Parameter({ name, param, value, change }: {
@@ -59,6 +60,7 @@ function Parameter({ name, param, value, change }: {
 }
 
 function Results({ id, table, open }: { id: string; table: DatasetTable; open: (file: string) => void }) {
+  const t = useText();
   const { columns, data } = table;
   const rows = useMemo<DatasetRow[]>(() => data.path.map((_, index) => ({
     index, cells: Object.fromEntries(columns.map(column => [column, data[column][index]])),
@@ -87,12 +89,12 @@ function Results({ id, table, open }: { id: string; table: DatasetTable; open: (
   }, []);
   return <>
     <div className="dataset-result-bar">
-      <span role="status">{filtered.length} of {rows.length} rows</span>
-      <button type="button" title="Export filtered rows as CSV" onClick={() => downloadCsv(columns, filtered)}>
-        <IconDownload size={14} /> Export CSV
+      <span role="status">{filtered.length} {t('of')} {rows.length} {t('rows')}</span>
+      <button type="button" title={t('Export filtered rows as CSV')} onClick={() => downloadCsv(columns, filtered)}>
+        <IconDownload size={14} /> {t('Export CSV')}
       </button>
     </div>
-    <div className="dataset-grid" aria-label="Dataset rows" style={{ height: 76 + Math.max(rows.length, 2) * 27 }}>
+    <div className="dataset-grid" aria-label={t('Dataset rows')} style={{ height: 76 + Math.max(rows.length, 2) * 27 }}>
       <AgGridReact<DatasetRow> theme={gridTheme} rowData={rows} columnDefs={columnDefs} getRowId={({ data: row }) => String(row.index)}
         onFilterChanged={syncFilter} onSortChanged={syncFilter} onFirstDataRendered={syncFilter}
         onRowDoubleClicked={({ data: row }) => { if (row?.cells.error === null) open(row.cells.path as string); }} />
@@ -104,6 +106,7 @@ function Results({ id, table, open }: { id: string; table: DatasetTable; open: (
 export function Dataset({ catalog, progress, open }: {
   catalog: AnalyzerCatalog | null; progress: Partial<Record<string, DatasetProgress>>; open: (file: string) => void;
 }) {
+  const t = useText();
   const [sources, setSources] = useState<string[]>([]);
   const [pathDraft, setPathDraft] = useState('');
   const [threshold, setThreshold] = useState('50');
@@ -157,33 +160,33 @@ export function Dataset({ catalog, progress, open }: {
       report(error);
     });
   };
-  return <section className="panel dataset-panel" aria-label="Dataset panel">
+  return <section className="panel dataset-panel" aria-label={t('Dataset panel')}>
     <form className="dataset-controls" onSubmit={event => { event.preventDefault(); begin(); }}>
-      <label className="dataset-source-field">Source path <input value={pathDraft} placeholder="Server directory or CSV, TSV, JSONL manifest"
+      <label className="dataset-source-field">{t('Source path')} <input value={pathDraft} placeholder={t('Server directory or CSV, TSV, JSONL manifest')}
         onChange={event => setPathDraft(event.currentTarget.value)} onKeyDown={event => {
           if (event.key === 'Enter') { event.preventDefault(); addSource(); }
         }} /></label>
-      <button className="dataset-add" type="button" title="Add source path" disabled={!pathDraft.trim()} onClick={addSource}><IconPlus size={14} /> Add</button>
-      {sources.length > 0 && <ul className="dataset-sources" aria-label="Scan sources">
+      <button className="dataset-add" type="button" title={t('Add source path')} disabled={!pathDraft.trim()} onClick={addSource}><IconPlus size={14} /> {t('Add')}</button>
+      {sources.length > 0 && <ul className="dataset-sources" aria-label={t('Scan sources')}>
         {sources.map(path => <li key={path}><span title={path}>{path}</span>
-          <button type="button" title="Remove source" aria-label={`Remove ${path}`} onClick={() => setSources(old => old.filter(item => item !== path))}><IconX size={13} /></button>
+          <button type="button" title={t('Remove source')} aria-label={`${t('Remove')} ${path}`} onClick={() => setSources(old => old.filter(item => item !== path))}><IconX size={13} /></button>
         </li>)}
       </ul>}
       <div className="dataset-options">
-        <label>Bandwidth drop (dB)<input type="number" min={0} step="any" required value={threshold}
+        <label>{t('Bandwidth drop (dB)')}<input type="number" min={0} step="any" required value={threshold}
           onChange={event => setThreshold(event.currentTarget.value)} /></label>
-        <button type="submit" title="Scan dataset sources" disabled={running || !sources.length}>Scan</button>
-        {running && <button type="button" title="Cancel the active scan" disabled={jobId === null || cancelling} onClick={cancel}>Cancel</button>}
+        <button type="submit" title={t('Scan dataset sources')} disabled={running || !sources.length}>{t('Scan')}</button>
+        {running && <button type="button" title={t('Cancel the active scan')} disabled={jobId === null || cancelling} onClick={cancel}>{t('Cancel')}</button>}
       </div>
       {available.length > 0 && <details className="dataset-scalars">
-        <summary>Scalar analyzers</summary>
+        <summary>{t('Scalar analyzers')}</summary>
         {available.map(item => {
           const checked = Object.hasOwn(selected, item.id);
           return <fieldset key={item.id}>
             <label className="dataset-checkbox"><input type="checkbox" checked={checked} onChange={event => {
               const enabled = event.currentTarget.checked;
               setSelected(old => enabled ? { ...old, [item.id]: {} } : Object.fromEntries(Object.entries(old).filter(([id]) => id !== item.id)));
-            }} />{item.label}{item.output === null ? ' (output undeclared)' : ''}</label>
+            }} />{item.label}{item.output === null ? ' ' + t('(output undeclared)') : ''}</label>
             {checked && Object.entries(item.params).map(([name, param]) => <Parameter key={name} name={name} param={param}
               value={selected[item.id][name] ?? param.default}
               change={value => setSelected(old => ({ ...old, [item.id]: { ...old[item.id], [name]: value } }))} />)}
@@ -192,13 +195,13 @@ export function Dataset({ catalog, progress, open }: {
       </details>}
     </form>
     {running && <div className="dataset-progress" role="status">
-      {job && <progress aria-label="Dataset scan progress" value={job.completed} max={Math.max(1, job.total)} />}
-      {cancelling ? 'Cancelling scan…' : job ? `Scanning ${job.completed} of ${job.total} files` : 'Starting scan…'}
+      {job && <progress aria-label={t('Dataset scan progress')} value={job.completed} max={Math.max(1, job.total)} />}
+      {cancelling ? t('Cancelling scan…') : job ? `${t('Scanning')} ${job.completed} ${t('of')} ${job.total} ${t('files')}` : t('Starting scan…')}
     </div>}
     {(status === 'done' || status === 'cancelled') && <p className="dataset-scan-state" role="status">
-      {status === 'done' ? 'Scan complete' : 'Scan cancelled'} · {job?.completed} of {job?.total} files
+      {status === 'done' ? t('Scan complete') : t('Scan cancelled')} · {job?.completed} {t('of')} {job?.total} {t('files')}
     </p>}
-    {job?.status === 'failed' && <p className="dataset-error" role="status">Scan failed. {job.error?.detail}</p>}
+    {job?.status === t('failed') && <p className="dataset-error" role="status">{t('Scan failed.')} {job.error?.detail}</p>}
     {table && table.id === jobId && <Results key={table.id} id={table.id} table={table.data} open={open} />}
   </section>;
 }

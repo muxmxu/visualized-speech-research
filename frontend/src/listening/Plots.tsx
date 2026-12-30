@@ -1,3 +1,4 @@
+import { useLanguage, useText } from '../language';
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { FrameArray } from '../api/frame';
 import { colorLut } from '../render/colormap';
@@ -10,6 +11,7 @@ export const gradient = 'linear-gradient(to right,' + Array.from({length: 32}, (
 }).join(',') + ')';
 
 export function Wave({ track, color }: { track: Track; color: string }) {
+  const t = useText('zh');
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const el = canvas.current as HTMLCanvasElement;
@@ -19,7 +21,7 @@ export function Wave({ track, color }: { track: Track; color: string }) {
     ctx.fillStyle = color;
     peaks.forEach((peak, x) => ctx.fillRect(x, 50 - peak * 48, 1, Math.max(1, peak * 96)));
   }, [track, color]);
-  return <canvas ref={canvas} aria-label="波形"/>;
+  return <canvas ref={canvas} aria-label={t('Waveform')}/>;
 }
 
 export function Axis({ range }: { range: Pair }) {
@@ -118,12 +120,14 @@ export function Spectrogram({ frame, track, time, frequency }: {
 export function Scale({ label, extent, range, change }: {
   label: string; extent: number; range: Pair; change:(v: Pair) => void;
 }) {
+  const t = useText('zh');
+  const prefix = useLanguage() === 'en' ? label + ' ' : label;
   const span = range[1]-range[0];
   return <div className="lr-scale">
     {label}
-    <button aria-label={label+'缩小'} disabled={span >= extent} onClick={() => change(zoomRange(range,extent,2))}>−</button>
-    <input type="range" aria-label={label+'平移'} min={0} max={Math.max(0,extent-span)} step="any" disabled={span>=extent}
+    <button aria-label={prefix+t('Zoom out')} disabled={span >= extent} onClick={() => change(zoomRange(range,extent,2))}>−</button>
+    <input type="range" aria-label={prefix+t('Pan')} min={0} max={Math.max(0,extent-span)} step="any" disabled={span>=extent}
       value={range[0]} onChange={e => change(moveRange(range, extent, e.target.valueAsNumber-range[0]))}/>
-    <button aria-label={label+'放大'} disabled={span <= extent/1024} onClick={() => change(zoomRange(range,extent,.5))}>+</button>
+    <button aria-label={prefix+t('Zoom in')} disabled={span <= extent/1024} onClick={() => change(zoomRange(range,extent,.5))}>+</button>
   </div>;
 }

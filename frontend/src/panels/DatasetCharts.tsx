@@ -1,3 +1,4 @@
+import { message, useText } from '../language';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { notifications } from '@mantine/notifications';
 import uPlot from 'uplot';
@@ -139,6 +140,7 @@ function Scatter({ points, xLabel, yLabel }: { points: Point[]; xLabel: string; 
 }
 
 function Ltas({ id, groups }: { id: string; groups: string }) {
+  const t = useText();
   const [ready, setReady] = useState<{ key: string; chart: SeriesData } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const chart = ready?.key === groups ? ready.chart : null;
@@ -180,15 +182,15 @@ function Ltas({ id, groups }: { id: string; groups: string }) {
     void load().catch((error: unknown) => {
       if (abort.signal.aborted) return;
       setFailed(groups);
-      if (!(error instanceof ApiError)) notifications.show({ title: 'LTAS request failed', message: String(error), color: 'red' });
+      if (!(error instanceof ApiError)) notifications.show({ title: message('LTAS request failed'), message: String(error), color: 'red' });
     });
     return () => abort.abort();
   }, [id, groups]);
-  if (groups === '[]') return <p className="dataset-chart-empty">No filtered rows to plot.</p>;
-  if (!chart) return <p className="dataset-chart-empty" role="status">{failed === groups ? 'LTAS could not be loaded.' : 'Loading LTAS…'}</p>;
+  if (groups === '[]') return <p className="dataset-chart-empty">{t('No filtered rows to plot.')}</p>;
+  if (!chart) return <p className="dataset-chart-empty" role="status">{failed === groups ? t('LTAS could not be loaded.') : t('Loading LTAS…')}</p>;
   return <>
-    <Legend names={chart.names} label="LTAS groups" />
-    <LineChart label="Grouped LTAS plot" chart={chart} />
+    <Legend names={chart.names} label={t('LTAS groups')} />
+    <LineChart label={t('Grouped LTAS plot')} chart={chart} />
   </>;
 }
 
@@ -203,6 +205,7 @@ function Legend({ names, label }: { names: string[]; label: string }) {
 export function DatasetCharts({ id, rows, numeric, groups }: {
   id: string; rows: DatasetRow[]; numeric: string[]; groups: string[];
 }) {
+  const t = useText();
   const [chart, setChart] = useState<Chart>('LTAS');
   const [groupBy, setGroupBy] = useState('source');
   const [x, setX] = useState(numeric.includes('duration_s') ? 'duration_s' : numeric.at(0) ?? '');
@@ -220,30 +223,30 @@ export function DatasetCharts({ id, rows, numeric, groups }: {
   const histogramData = useMemo(() => chart === 'Histogram' ? histogram(grouped, x) : null, [chart, grouped, x]);
   const scatterData = useMemo(() => chart === 'Scatter' ? scatterPoints(grouped, x, y) : null, [chart, grouped, x, y]);
   const columnOptions = numeric.map(column => <option key={column}>{column}</option>);
-  return <section className="dataset-charts" aria-label="Dataset charts">
+  return <section className="dataset-charts" aria-label={t('Dataset charts')}>
     <div className="dataset-chart-controls">
-      <div className="dataset-chart-tabs" aria-label="Chart type">
-        {(['Histogram', 'Scatter', 'LTAS'] as const).map(item => <button key={item} type="button" title={item}
-          aria-pressed={item === chart} onClick={() => setChart(item)}>{item}</button>)}
+      <div className="dataset-chart-tabs" aria-label={t('Chart type')}>
+        {(['Histogram', 'Scatter', 'LTAS'] as const).map(item => <button key={item} type="button" title={item === 'LTAS' ? item : t(item)}
+          aria-pressed={item === chart} onClick={() => setChart(item)}>{item === 'LTAS' ? item : t(item)}</button>)}
       </div>
-      <label>Group by<select value={groupBy} onChange={event => setGroupBy(event.currentTarget.value)}>
+      <label>{t('Group by')}<select value={groupBy} onChange={event => setGroupBy(event.currentTarget.value)}>
         {groups.map(column => <option key={column}>{column}</option>)}
       </select></label>
-      {chart === 'LTAS' && <span className="dataset-chart-key">Mean and p10–p90</span>}
-      {chart !== 'LTAS' && <label>{chart === 'Histogram' ? 'Column' : 'X column'}
+      {chart === 'LTAS' && <span className="dataset-chart-key">{t('Mean and p10–p90')}</span>}
+      {chart !== 'LTAS' && <label>{chart === 'Histogram' ? t('Column') : t('X column')}
         <select value={x} onChange={event => setX(event.currentTarget.value)}>{columnOptions}</select>
       </label>}
-      {chart === 'Scatter' && <label>Y column<select value={y} onChange={event => setY(event.currentTarget.value)}>{columnOptions}</select></label>}
+      {chart === 'Scatter' && <label>{t('Y column')}<select value={y} onChange={event => setY(event.currentTarget.value)}>{columnOptions}</select></label>}
     </div>
     {chart === 'LTAS' && <Ltas id={id} groups={groupSnapshot} />}
     {chart === 'Histogram' && (histogramData ?
-      <><Legend names={histogramData.names} label="Histogram groups" /><LineChart label="Dataset histogram" chart={histogramData} /></>
-      : <p className="dataset-chart-empty">No numeric values to plot.</p>)}
+      <><Legend names={histogramData.names} label={t('Histogram groups')} /><LineChart label={t('Dataset histogram')} chart={histogramData} /></>
+      : <p className="dataset-chart-empty">{t('No numeric values to plot.')}</p>)}
     {chart === 'Scatter' && (scatterData?.points.length ?
       <>
-        <Legend names={[...grouped.keys()]} label="Scatter groups" />
-        {scatterData.points.length < scatterData.eligible && <p className="dataset-sample-count">Showing {scatterData.points.length.toLocaleString()} of {scatterData.eligible.toLocaleString()} valid points.</p>}
+        <Legend names={[...grouped.keys()]} label={t('Scatter groups')} />
+        {scatterData.points.length < scatterData.eligible && <p className="dataset-sample-count">{t('Showing')} {scatterData.points.length.toLocaleString()} {t('of')} {scatterData.eligible.toLocaleString()} {t('valid points.')}</p>}
         <Scatter points={scatterData.points} xLabel={x} yLabel={y} />
-      </> : <p className="dataset-chart-empty">No numeric pairs to plot.</p>)}
+      </> : <p className="dataset-chart-empty">{t('No numeric pairs to plot.')}</p>)}
   </section>;
 }

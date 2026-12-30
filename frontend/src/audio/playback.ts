@@ -1,3 +1,4 @@
+import { message } from '../language';
 import { notifications } from '@mantine/notifications';
 import { ApiError, request } from '../api/client';
 import { decodeFrame, type FrameArray } from '../api/frame';
@@ -111,7 +112,7 @@ export class Playback {
             if (!failed) throw error;
             failed();
             // request() has already shown the notification for an ApiError.
-            if (!(error instanceof ApiError)) notifications.show({ title: 'Request failed', message: String(error), color: 'red' });
+            if (!(error instanceof ApiError)) notifications.show({ title: message('Request failed'), message: String(error), color: 'red' });
             return null;
           }
           const frame = decodeFrame(await response.arrayBuffer()).arrays as FrameArray;

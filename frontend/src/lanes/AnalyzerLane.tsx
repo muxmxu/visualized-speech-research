@@ -1,3 +1,4 @@
+import { message, useText } from '../language';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { notifications } from '@mantine/notifications';
 import { ApiError, analyzerCurveData, analyzerEvents } from '../api/client';
@@ -44,6 +45,7 @@ function drawCurves(ctx: CanvasRenderingContext2D, { times, values }: AnalyzerCu
 }
 
 export function AnalyzerLanePlot({ lane, view, overlay }: { lane: AnnotationLane; view: Viewport; overlay?: OverlayAxis }) {
+  const t = useText();
   const [packet, setPacket] = useState<{ key: string; data: PlotData } | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const { id, kind, version, stale } = lane;
@@ -54,7 +56,7 @@ export function AnalyzerLanePlot({ lane, view, overlay }: { lane: AnnotationLane
     const load: Promise<PlotData> = kind === 'curve' ? analyzerCurveData(id, controller.signal).then(data => ({ kind, data }))
       : analyzerEvents(id, controller.signal).then(result => ({ kind, data: result.items }));
     void load.then(value => { if (!controller.signal.aborted) setPacket({ key: packetKey, data: value }); }).catch((error: unknown) => {
-      if (!controller.signal.aborted && !(error instanceof ApiError)) notifications.show({ title: 'Analyzer data could not be loaded', message: String(error), color: 'red' });
+      if (!controller.signal.aborted && !(error instanceof ApiError)) notifications.show({ title: message('Analyzer data could not be loaded'), message: String(error), color: 'red' });
     });
     return () => controller.abort();
   }, [id, kind, packetKey]);
@@ -112,10 +114,10 @@ export function AnalyzerLanePlot({ lane, view, overlay }: { lane: AnnotationLane
   const eventCount = data?.kind === 'events' ? data.data.length : undefined;
   return <>
     <canvas className={overlay ? 'analyzer-overlay' : 'analyzer-plot'} ref={canvas} key={packetKey} role="img"
-      aria-label={lane.kind === 'curve' ? `Curves ${lane.name}` : `Events ${lane.name}${eventNames.length ? `: ${eventNames.join(', ')}` : ''}`}
+      aria-label={lane.kind === 'curve' ? `${t('Curves')} ${lane.name}` : `${t('Events')} ${lane.name}${eventNames.length ? `: ${eventNames.join(', ')}` : ''}`}
       title={eventNames.join(', ')} data-curve-count={lane.kind === 'curve' && data ? lane.curves : undefined}
       data-point-count={data?.kind === 'curve' ? data.data.times.length : undefined} data-event-count={eventCount} />
-    {lane.kind === 'curve' && !overlay && data && <div className="curve-legend" aria-label="Curve series">
+    {lane.kind === 'curve' && !overlay && data && <div className="curve-legend" aria-label={t('Curve series')}>
       {lane.labels.map((label, index) => <span key={index} style={{ borderColor: palette[index % palette.length] }}>{label}</span>)}
     </div>}
   </>;

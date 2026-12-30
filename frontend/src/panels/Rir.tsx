@@ -1,3 +1,4 @@
+import { useText, message } from '../language';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader, Modal } from '@mantine/core';
@@ -27,6 +28,7 @@ interface Cutoff {
   apply: (seconds: number) => void;
 }
 function RirPlot({ label, traces, duration, cutoff }: { label: string; traces: Trace[]; duration: number; cutoff?: Cutoff }) {
+  const t = useText();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [area, setArea] = useState<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
@@ -36,17 +38,17 @@ function RirPlot({ label, traces, duration, cutoff }: { label: string; traces: T
       width: Math.max(1, root.clientWidth), height: 152,
       scales: { x: { time: false, range: [0, duration] } },
       axes: [
-        { label: 'Delay τ (ms)', stroke: '#d7dbe0', values: (_chart, values) => values.map(value => String(Number((1000 * value).toPrecision(5)))), grid: { stroke: '#343941' }, size: 24 },
+        { label: t('Delay τ (ms)'), stroke: '#d7dbe0', values: (_chart, values) => values.map(value => String(Number((1000 * value).toPrecision(5)))), grid: { stroke: '#343941' }, size: 24 },
         { label: 'dB', stroke: '#d7dbe0', grid: { stroke: '#343941' }, size: 40 },
       ],
-      series: [{}, ...traces.map(({ label: name, stroke, width }) => ({ label: name, stroke, width }))],
+      series: [{ label: t('Time') }, ...traces.map(({ label: name, stroke, width }) => ({ label: name === 'Broadband' || name === 'Envelope' ? t(name) : name, stroke, width }))],
       cursor: { drag: { x: false, y: false } },
     }, uPlot.join(traces.map(trace => trace.data)), root);
     setArea(chart.over);
     const resize = new ResizeObserver(() => chart.setSize({ width: Math.max(1, root.clientWidth), height: 152 }));
     resize.observe(root);
     return () => { resize.disconnect(); chart.destroy(); };
-  }, [root, traces, duration]);
+  }, [root, traces, duration, t]);
   const seconds = drag ?? cutoff?.seconds;
   const fromPointer = (clientX: number, plotArea: HTMLDivElement, minimum: number) => {
     const bounds = plotArea.getBoundingClientRect();
@@ -54,8 +56,8 @@ function RirPlot({ label, traces, duration, cutoff }: { label: string; traces: T
   };
   return <><div ref={setRoot} className="rir-db-plot" role="group" aria-label={label} />
     {area && cutoff && seconds !== undefined && createPortal(<button className="rir-cutoff" type="button" role="slider"
-      aria-label="Decay cutoff" aria-valuemin={cutoff.minimum} aria-valuemax={duration} aria-valuenow={seconds}
-      aria-valuetext={`${(seconds * 1000).toFixed(3)} ms`} title={`Cutoff ${(seconds * 1000).toFixed(3)} ms`}
+      aria-label={t('Decay cutoff')} aria-valuemin={cutoff.minimum} aria-valuemax={duration} aria-valuenow={seconds}
+      aria-valuetext={`${(seconds * 1000).toFixed(3)} ms`} title={`${t('Cutoff')} ${(seconds * 1000).toFixed(3)} ms`}
       style={{ left: `${seconds / duration * 100}%` }}
       onPointerDown={event => {
         if (event.button !== 0) return;
@@ -103,6 +105,7 @@ function broadbandTraces(curve: RirDecay): Trace[] {
 function RirResults({ result, duration, minimum, cutoff, setCutoff }: {
   result: RirAnalysisResult; duration: number; minimum: number; cutoff: number | undefined; setCutoff: (seconds: number) => void;
 }) {
+  const t = useText();
   const broadband = useMemo(() => broadbandTraces(result.curves.broadband), [result.curves]);
   const bands = useMemo(() => Object.entries(result.curves).map(([band, curve], index): Trace => ({
     label: bandLabel(band), stroke: bandColors[index], width: 1.5, data: [curve.times_s, curve.edc_db],
@@ -110,26 +113,26 @@ function RirResults({ result, duration, minimum, cutoff, setCutoff }: {
   const { crosspoint_s, PNR, reasons } = result.bands.broadband;
   return <>
     <section className="rir-card" aria-labelledby="rir-broadband-label">
-      <div className="rir-card-heading"><h3 id="rir-broadband-label">Broadband envelope, EDC and fits</h3>
-        <button type="button" disabled={cutoff === undefined} onClick={() => setCutoff(0)}>Reset cutoff</button>
+      <div className="rir-card-heading"><h3 id="rir-broadband-label">{t('Broadband envelope, EDC and fits')}</h3>
+        <button type="button" disabled={cutoff === undefined} onClick={() => setCutoff(0)}>{t('Reset cutoff')}</button>
       </div>
-      <RirPlot label="Broadband envelope, EDC and fits" traces={broadband} duration={duration}
+      <RirPlot label={t('Broadband envelope, EDC and fits')} traces={broadband} duration={duration}
         cutoff={{ seconds: cutoff ?? crosspoint_s ?? duration, minimum, apply: setCutoff }} />
-      <p className="rir-inline-status" title={reasons.PNR}>Peak-to-noise ratio {numberText(PNR, 1)} dB {reasons.PNR && `· ${reasons.PNR}`}</p>
+      <p className="rir-inline-status" title={reasons.PNR}>{t('Peak-to-noise ratio')} {numberText(PNR, 1)} dB {reasons.PNR && `· ${reasons.PNR}`}</p>
     </section>
     <section className="rir-card">
-      <h3>Band energy decay</h3>
-      <RirPlot label="Band energy decay" traces={bands} duration={duration} />
+      <h3>{t('Band energy decay')}</h3>
+      <RirPlot label={t('Band energy decay')} traces={bands} duration={duration} />
     </section>
     <section className="rir-card">
-      <h3>RIR metrics</h3>
-      <div className="rir-table-wrap"><table className="rir-table" aria-label="RIR metrics">
-        <thead><tr><th scope="col">Band</th>{metrics.map(metric => <th scope="col" key={metric}>
+      <h3>{t('RIR metrics')}</h3>
+      <div className="rir-table-wrap"><table className="rir-table" aria-label={t('RIR metrics')}>
+        <thead><tr><th scope="col">{t('Band')}</th>{metrics.map(metric => <th scope="col" key={metric}>
           {metric}{metric === 'D50' ? '' : fits.some(fit => fit === metric) ? ' (s)' : ' (dB)'}</th>)}
-          <th scope="col">Noise floor (dB)</th><th scope="col">Crosspoint (ms)</th>
+          <th scope="col">{t('Noise floor (dB)')}</th><th scope="col">{t('Crosspoint (ms)')}</th>
         </tr></thead>
         <tbody>{Object.entries(result.bands).map(([band, values]) => <tr key={band}>
-          <th scope="row">{bandLabel(band)}</th>
+          <th scope="row">{band === 'broadband' ? t('Broadband') : bandLabel(band)}</th>
           {metrics.map(metric => {
             const fit = fits.find(name => name === metric);
             return <td key={metric} title={values.reasons[metric]}>
@@ -150,6 +153,7 @@ function RirResults({ result, duration, minimum, cutoff, setCutoff }: {
 function RirAnalysis({ lane, channel, changeChannel, active }: {
   lane: Lane; channel: number; changeChannel: (channel: number) => void; active: boolean;
 }) {
+  const t = useText();
   const [selectedBands, setSelectedBands] = useState(octaveCenters);
   const [lundeby, setLundeby] = useState(true);
   const [override, setOverride] = useState<{ channel: number; seconds: number }>();
@@ -173,7 +177,7 @@ function RirAnalysis({ lane, channel, changeChannel, active }: {
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       setResult(null);
-      if (!(error instanceof ApiError)) notifications.show({ title: 'RIR analysis failed', message: String(error), color: 'red' });
+      if (!(error instanceof ApiError)) notifications.show({ title: message('RIR analysis failed'), message: String(error), color: 'red' });
     }).finally(() => {
       if (!controller.signal.aborted) finish();
     });
@@ -182,22 +186,22 @@ function RirAnalysis({ lane, channel, changeChannel, active }: {
   return <>
     <div className="rir-controls">
       <strong title={lane.name}>{lane.name}</strong>
-      <label>Channel <select aria-label="RIR channel" value={channel} onChange={event => {
+      <label>{t('Channel')} <select aria-label={t('RIR channel')} value={channel} onChange={event => {
         setOverride(undefined); changeChannel(Number(event.currentTarget.value));
       }}>
         {Array.from({ length: lane.channels }, (_, i) => <option key={i} value={i}>{i + 1}</option>)}
       </select></label>
       <label><input type="checkbox" checked={lundeby} onChange={event => setLundeby(event.currentTarget.checked)} /> Lundeby</label>
-      <div className="rir-band-controls" role="group" aria-label="Octave bands">
+      <div className="rir-band-controls" role="group" aria-label={t('Octave bands')}>
         {allowed.map(center => <label key={center}>
           <input type="checkbox" checked={selectedBands.includes(center)} onChange={event => {
             setSelectedBands(event.currentTarget.checked ? [...selectedBands, center] : selectedBands.filter(value => value !== center));
           }} /> {center} Hz
         </label>)}
       </div>
-      {pending && <span className="rir-inline-status" role="status"><Loader size="xs" /> Working…</span>}
+      {pending && <span className="rir-inline-status" role="status"><Loader size="xs" /> {t('Working…')}</span>}
     </div>
-    {lane.rir_time_zero_calibrated !== true && <p className="rir-inline-status">Time zero uncalibrated</p>}
+    {lane.rir_time_zero_calibrated !== true && <p className="rir-inline-status">{t('Time zero uncalibrated')}</p>}
     <RirArrival key={`${id}:${version}:${channel}`} lane={lane} channel={channel} active={active}
       onset={current?.bands.broadband.onset_s ?? null} />
     {current && <RirResults result={current} duration={samples / sr} minimum={1 / sr} cutoff={cutoff}
@@ -216,12 +220,13 @@ const measurementFields = [
   { key: 'tail_silence_s', label: 'Tail silence (s)', value: 3, min: 0, step: 'any' },
   { key: 'repeats', label: 'Repeats', value: 1, min: 1, step: 1 },
   { key: 'ir_length_s', label: 'IR length (s)', value: 1, min: 0, step: 'any' },
-];
+] as const;
 
 function RirMeasurement({ devices, disabled, perform, selectMeasuredLane }: {
   devices: AudioDevices | null; disabled: boolean; perform: (action: () => Promise<unknown>) => void;
   selectMeasuredLane: (lane: Lane) => void;
 }) {
+  const t = useText();
   const [inputId, setInputId] = useState<number | null>(null);
   const [outputId, setOutputId] = useState<number | null>(null);
   const [inputChannels, setInputChannels] = useState([0]);
@@ -244,9 +249,9 @@ function RirMeasurement({ devices, disabled, perform, selectMeasuredLane }: {
     if (take.valid) selectMeasuredLane(take.lanes[0]);
   });
   return <details className="rir-card rir-measure">
-    <summary>ESS measurement</summary>
+    <summary>{t('ESS measurement')}</summary>
     {devices?.reason && <p role="status">{devices.reason}</p>}
-    {devices && !devices.reason && (!input || !output) && <p role="status">Select available input and output devices to measure.</p>}
+    {devices && !devices.reason && (!input || !output) && <p role="status">{t('Select available input and output devices to measure.')}</p>}
     <form onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -268,62 +273,62 @@ function RirMeasurement({ devices, disabled, perform, selectMeasuredLane }: {
       if (settings.amplitude_dbfs > -6) setConfirmation(settings);
       else measure(settings);
     }}><fieldset disabled={disabled}>
-      <legend>Devices and sweep</legend>
+      <legend>{t('Devices and sweep')}</legend>
       <div className="rir-measure-fields">
-        <label>Input device<select value={inputId ?? ''} onChange={event => {
+        <label>{t('Input device')}<select value={inputId ?? ''} onChange={event => {
           setInputId(event.currentTarget.value === '' ? null : Number(event.currentTarget.value));
           setInputChannels([0]); setLoopback(null);
         }}>
-          <option value="">Default input</option>
+          <option value="">{t('Default input')}</option>
           {inputs.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}
         </select></label>
-        <label>Output device<select value={outputId ?? ''} onChange={event => {
+        <label>{t('Output device')}<select value={outputId ?? ''} onChange={event => {
           setOutputId(event.currentTarget.value === '' ? null : Number(event.currentTarget.value));
           setOutputChannel(0);
         }}>
-          <option value="">Default output</option>
+          <option value="">{t('Default output')}</option>
           {outputs.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}
         </select></label>
-        <label>Output channel<select value={outputChannel} onChange={event => setOutputChannel(Number(event.currentTarget.value))}>
+        <label>{t('Output channel')}<select value={outputChannel} onChange={event => setOutputChannel(Number(event.currentTarget.value))}>
           {outChannels.map(channel => <option key={channel} value={channel}>{channel + 1}</option>)}
         </select></label>
-        <label>Loopback channel<select value={loopback ?? ''} onChange={event => setLoopback(event.currentTarget.value === '' ? null : Number(event.currentTarget.value))}>
-          <option value="">None</option>
+        <label>{t('Loopback channel')}<select value={loopback ?? ''} onChange={event => setLoopback(event.currentTarget.value === '' ? null : Number(event.currentTarget.value))}>
+          <option value="">{t('None')}</option>
           {inChannels.map(channel => <option key={channel} value={channel}>{channel + 1}</option>)}
         </select></label>
-        <label>Sample rate (Hz)<input name="sr" type="number" min={1} step={1} required defaultValue={48000}
+        <label>{t('Sample rate (Hz)')}<input name="sr" type="number" min={1} step={1} required defaultValue={48000}
           onChange={event => setRate(event.currentTarget.value)} /></label>
-        {measurementFields.map(({ key, label, value, ...bounds }) => <label key={key}>{label}<input name={key} type="number"
+        {measurementFields.map(({ key, label, value, ...bounds }) => <label key={key}>{t(label)}<input name={key} type="number"
           defaultValue={value} required={value !== undefined} {...bounds}
           placeholder={key === 'f2_hz' && rate !== '' ? String(Math.min(20000, 0.95 * Number(rate) / 2)) : undefined} /></label>)}
       </div>
-      <div className="rir-band-controls" role="group" aria-label="Acoustic input channels">
-        <span>Acoustic inputs</span>
+      <div className="rir-band-controls" role="group" aria-label={t('Acoustic input channels')}>
+        <span>{t('Acoustic inputs')}</span>
         {inChannels.filter(channel => channel !== loopback).map(channel => <label key={channel}>
           <input type="checkbox" checked={inputChannels.includes(channel)} onChange={event => setInputChannels(event.currentTarget.checked
             ? [...inputChannels, channel].sort((a, b) => a - b) : inputChannels.filter(value => value !== channel))} /> {channel + 1}
         </label>)}
       </div>
       <div className="rir-controls">
-        <button type="submit" value="preview" disabled={!output}>Preview</button>
-        <button type="submit" value="measure" disabled={!input || !output || validInputs.length === 0}>Measure</button>
-        <span>Preview · 1 s at −30 dBFS</span>
+        <button type="submit" value="preview" disabled={!output}>{t('Preview')}</button>
+        <button type="submit" value="measure" disabled={!input || !output || validInputs.length === 0}>{t('Measure')}</button>
+        <span>{t('Preview · 1 s at −30 dBFS')}</span>
       </div>
     </fieldset></form>
     {result && <div role="status" className="rir-measure-result">
-      <strong>{result.valid ? 'Measurement saved' : 'Invalid measurement'}</strong>
+      <strong>{result.valid ? t('Measurement saved') : t('Invalid measurement')}</strong>
       {result.reason && <span>{result.reason}</span>}
-      {result.valid && <span>{result.time_zero_calibrated ? 'Time zero calibrated' : 'Time zero uncalibrated'}</span>}
+      {result.valid && <span>{result.time_zero_calibrated ? t('Time zero calibrated') : t('Time zero uncalibrated')}</span>}
       {result.ir_path && <span>{result.ir_path}</span>}
       {result.raw_paths.map(path => <span key={path}>{path}</span>)}
       <span>{result.metadata_path}</span>
     </div>}
-    <Modal opened={confirmation !== null} onClose={() => setConfirmation(null)} title="Confirm loud sweep">
-      {confirmation && <><p>A sweep at {confirmation.amplitude_dbfs} dBFS can damage hearing. Confirm the playback level before measuring.</p>
-        <div className="rir-controls"><button type="button" onClick={() => setConfirmation(null)}>Cancel</button>
+    <Modal opened={confirmation !== null} onClose={() => setConfirmation(null)} title={t('Confirm loud sweep')}>
+      {confirmation && <><p>{t('A sweep at')} {confirmation.amplitude_dbfs} {t('dBFS can damage hearing. Confirm the playback level before measuring.')}</p>
+        <div className="rir-controls"><button type="button" onClick={() => setConfirmation(null)}>{t('Cancel')}</button>
           <button type="button" disabled={disabled} onClick={() => {
             measure({ ...confirmation, confirm_loud: true }); setConfirmation(null);
-          }}>Measure at {confirmation.amplitude_dbfs} dBFS</button></div></>}
+          }}>{t('Measure at')} {confirmation.amplitude_dbfs} dBFS</button></div></>}
     </Modal>
   </details>;
 }
@@ -332,9 +337,10 @@ export function Rir({ lane, channel, changeChannel, active, devices, disabled, p
   lane: Lane | undefined; channel: number; changeChannel: (channel: number) => void; active: boolean;
   devices: AudioDevices | null; disabled: boolean; perform: (action: () => Promise<unknown>) => void; selectMeasuredLane: (lane: Lane) => void;
 }) {
-  return <div className="panel rir-panel" aria-label="RIR workbench">
+  const t = useText();
+  return <div className="panel rir-panel" aria-label={t('RIR workbench')}>
     <RirMeasurement devices={devices} disabled={disabled} perform={perform} selectMeasuredLane={selectMeasuredLane} />
     {lane ? <RirAnalysis key={lane.id} lane={lane} channel={channel} changeChannel={changeChannel} active={active} />
-      : <p>Select an audio lane to analyze its impulse response.</p>}
+      : <p>{t('Select an audio lane to analyze its impulse response.')}</p>}
   </div>;
 }

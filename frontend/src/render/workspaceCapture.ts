@@ -88,7 +88,17 @@ function drawScene(ctx: CanvasRenderingContext2D, root: HTMLElement, lanes: bool
     if (!visible(element)) return;
     const rect = element.getBoundingClientRect();
     if (!rect.width || !rect.height || !element.width || !element.height) return;
-    clipped(element, () => ctx.drawImage(element, rect.left, rect.top, rect.width, rect.height));
+    const labelList = element.closest('.packet-axis, .colorbar-unit')?.closest('.lane-list');
+    if (!labelList) {
+      clipped(element, () => ctx.drawImage(element, rect.left, rect.top, rect.width, rect.height));
+      return;
+    }
+    // Align the fixed-width labels to the lane grid before the list's translation.
+    // Their height follows the fractional channel split.
+    const list = labelList.getBoundingClientRect();
+    const dpr = window.devicePixelRatio;
+    const left = list.left + Math.round((rect.left - list.left) * dpr) / dpr;
+    clipped(element, () => ctx.drawImage(element, left, rect.top, rect.width, rect.height));
   }
   for (const element of elements) if (!(element instanceof HTMLCanvasElement) && !element.closest('.overview-box, .selection, .playhead, .tf-box')) background(element);
   for (const element of elements) if (element instanceof HTMLCanvasElement && !element.classList.contains('spectral-canvas')) canvas(element);
@@ -105,12 +115,23 @@ function drawScene(ctx: CanvasRenderingContext2D, root: HTMLElement, lanes: bool
     if (!visible(element) || element.closest('.lane-header, .time-toolbar, .tf-toolbar, .tf-menu')) continue;
     const style = getComputedStyle(element);
     for (const node of element.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) continue;
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const content = node.textContent?.trim();
+      if (!content) continue;
       const range = document.createRange(); range.selectNodeContents(node);
       const rect = range.getBoundingClientRect();
       clipped(element, () => {
         ctx.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        ctx.fillStyle = style.color; ctx.textBaseline = 'top'; ctx.fillText(node.textContent?.trim() ?? '', rect.left, rect.top + (element.closest('.timeline') ? 3 : 1) / window.devicePixelRatio);
+        ctx.fillStyle = style.color;
+        if (lanes) {
+          ctx.textBaseline = 'top';
+          ctx.fillText(content, rect.left, rect.top + (element.closest('.timeline') ? 3 : 1) / window.devicePixelRatio);
+          return;
+        }
+        const text = content + (element.matches('.u-inline.u-live .u-label') ? ':' : '');
+        // A DOM text range includes the font ascent, unlike the canvas "top" baseline.
+        const baseline = Math.round(rect.top + ctx.measureText(text).fontBoundingBoxAscent);
+        ctx.textBaseline = 'alphabetic'; ctx.fillText(text, rect.left, baseline);
       });
     }
   }

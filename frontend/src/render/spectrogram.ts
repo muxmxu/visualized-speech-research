@@ -90,7 +90,8 @@ export function melChannel(frequency: number, { n_mels, fmin, fmax, htk }: MelSe
 
 function rawUniforms(range: [number, number], extent: [number, number]) {
   const magnitude = Math.max(Math.abs(range[0]), Math.abs(range[1]), Math.abs(extent[0]), Math.abs(extent[1]));
-  const scale = magnitude > 2 ** 126 ? 0.25 : magnitude > 0 && magnitude < 2 ** -100 ? 2 ** Math.min(126, -Math.floor(Math.log2(magnitude))) : 1;
+  // Keep the span at most 2^126. Metal can flush its reciprocal to zero otherwise.
+  const scale = magnitude > 2 ** 125 ? 0.125 : magnitude > 0 && magnitude < 2 ** -100 ? 2 ** Math.min(126, -Math.floor(Math.log2(magnitude))) : 1;
   const floor = range[0] * scale;
   const origin = Math.fround(floor);
   return { scale, origin, correction: floor - origin, span: (range[1] - range[0]) * scale };

@@ -44,16 +44,25 @@ test('plots frame, Welch and full spectra with units, log axis and multiple lane
   await page.screenshot({ path: 'test-results/screens/M1-frequency.png' });
 });
 
-test('frame follows hover while Welch does not issue hover requests', async ({ page, server }) => {
+test('frame follows clicks and precise playhead times, with no hover requests in either mode', async ({ page, server }) => {
   await page.goto(`${server.url}/?token=${server.token}`);
   await openAudio(page, server.audio);
   const requests: { method: string; t0: number }[] = [];
   page.on('request', request => { if (request.url().endsWith('/spectrum')) { const data = request.postDataJSON() as { method: string; t0: number }; requests.push(data); } });
   const wave = page.locator('.wave').first();
-  await wave.hover({ position: { x: 20, y: 10 } });
+  await wave.click({ position: { x: 20, y: 10 } });
   await expect.poll(() => requests.some(item => item.method === 'frame')).toBe(true);
-  const afterHover = requests.filter(item => item.method === 'frame').at(-1)?.t0;
-  expect(afterHover).toBeGreaterThan(0);
+  const afterClick = requests.filter(item => item.method === 'frame').at(-1)?.t0;
+  expect(afterClick).toBeGreaterThan(0);
+  const input = page.getByLabel('Frame time (s)');
+  await input.fill('0.412375');
+  await input.press('Enter');
+  await expect.poll(() => requests.at(-1)?.t0).toBe(0.412375);
+  const beforeHover = requests.length;
+  await wave.hover({ position: { x: 39, y: 10 } });
+  await page.waitForTimeout(200);
+  expect(requests.length).toBe(beforeHover);
+  await expect(input).toHaveValue('0.412375');
   await page.getByLabel('Analysis method').selectOption('welch');
   await expect.poll(() => requests.some(item => item.method === 'welch')).toBe(true);
   await expect(page.getByLabel('Frequency analysis plot')).toHaveAttribute('data-curve-ids', /:mean$/);
@@ -120,9 +129,9 @@ test('uses each lane view configuration and aborts superseded frame requests', a
     await route.continue();
   });
   const wave = page.locator('.lane').last().locator('.wave');
-  await wave.hover({ position: { x: 20, y: 10 } });
+  await wave.click({ position: { x: 20, y: 10 } });
   await expect.poll(() => requestBodies.length).toBeGreaterThanOrEqual(2);
-  await wave.hover({ position: { x: 30, y: 10 } });
+  await wave.click({ position: { x: 30, y: 10 } });
   await expect.poll(() => page.evaluate(() => (window as typeof window & { spectrumAborts: number }).spectrumAborts)).toBeGreaterThanOrEqual(2);
   await expect.poll(() => requestBodies.filter(body => body.n_fft === 256).length).toBeGreaterThanOrEqual(2);
   await expect.poll(() => requestBodies.filter(body => body.n_fft === 512).length).toBeGreaterThanOrEqual(2);
@@ -131,7 +140,7 @@ test('uses each lane view configuration and aborts superseded frame requests', a
   expect(latest[0].t0).toBeGreaterThan(0);
 });
 
-test('analyzes the channel under the pointer in a stereo spectrogram', async ({ page, server }) => {
+test('keeps the selected stereo channel after a click', async ({ page, server }) => {
   await page.goto(`${server.url}/?token=${server.token}`);
   const samples = 8000; const bytes = Buffer.alloc(44 + samples * 4);
   bytes.write('RIFF', 0); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
@@ -146,11 +155,13 @@ test('analyzes the channel under the pointer in a stereo spectrogram', async ({ 
   await expect(page.locator('.spectral-surface')).toHaveCount(2);
   const secondChannel = page.locator('.spectral-surface').last();
   const result = page.waitForResponse(response => response.url().endsWith('/spectrum') && (response.request().postDataJSON() as { channel: number }).channel === 1 && response.ok());
-  await secondChannel.hover({ position: { x: 30, y: 10 } });
+  await secondChannel.click({ position: { x: 30, y: 10 } });
   const decoded = decodeFrame(Uint8Array.from(await (await result).body()).buffer).arrays as Record<string, FrameArray>;
   const frequencies = Array.from(decoded.freqs.data); const values = Array.from(decoded.values.data);
   const peak = frequencies[values.indexOf(Math.max(...values))];
   expect(peak).toBeGreaterThan(850); expect(peak).toBeLessThan(910);
+  await page.locator('.spectral-surface').first().hover({position: {x: 20, y: 10}});
+  await expect(page.locator('.lab-peak')).toContainText('A5');
 });
 
 test('reports HTTP errors and propagates malformed spectrum frames', async ({ page, server }) => {
@@ -165,7 +176,7 @@ test('reports HTTP errors and propagates malformed spectrum frames', async ({ pa
   await expect(page.getByText('analysis failed', { exact: true })).toBeVisible();
   await page.unroute('**/spectrum');
   await page.route('**/spectrum', route => route.fulfill({ status: 200, contentType: 'application/octet-stream', body: 'bad' }));
-  await page.locator('.wave').first().hover({ position: { x: 30, y: 10 } });
+  await page.locator('.wave').first().click({ position: { x: 30, y: 10 } });
   await expect.poll(() => page.evaluate(() => (window as typeof window & { spectrumFailure: string }).spectrumFailure)).toContain('RangeError');
 });
 
@@ -222,4 +233,68 @@ test('Welch accepts intervals based on rounded lane-relative endpoints', async (
   const result = await response;
   expect((await result.body()).length).toBeGreaterThan(100);
   await expect(page.getByLabel('Frequency analysis plot')).toHaveAttribute('data-curve-ids', /:mean$/);
+});
+
+test('Auto pins a dragged interval, uses Full for sub-window selections and follows playback when cleared', async ({page, server}) => {
+  await page.goto(server.url + '/?token=' + server.token);
+  await openAudio(page, server.audio);
+  const plot = page.getByLabel('Frequency analysis plot');
+  await expect(plot).toHaveAttribute('data-curve-ids', /:frame$/);
+  const requests: { method: string; t0: number; t1: number }[] = [];
+  page.on('request', r => {
+    if (r.url().endsWith('/spectrum')) requests.push(r.postDataJSON() as typeof requests[number]);
+  });
+  const box = await page.locator('.wave').first().evaluate(el => el.getBoundingClientRect().toJSON() as { x: number; y: number });
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 60, box.y + 10, { steps: 5 });
+  await page.mouse.up();
+  await expect(plot).toHaveAttribute('data-curve-ids', /:mean$/);
+  const count = requests.length;
+  await page.locator('.wave').first().hover({ position: { x: 80, y: 10 } });
+  await page.waitForTimeout(200);
+  expect(requests.length).toBe(count);
+  const range = requests.at(-1);
+  expect(range?.method).toBe('welch');
+  expect(range?.t0).toBeCloseTo(Number(await page.getByLabel('Start', {exact:true}).inputValue()), 3);
+  expect(range?.t1).toBeCloseTo(Number(await page.getByLabel('End', {exact:true}).inputValue()), 3);
+  await page.screenshot({ path: 'test-results/screens/frequency-range.png' });
+  await page.getByLabel('Start', {exact:true}).fill('0.150');
+  await page.getByLabel('End', {exact:true}).fill('0.165');
+  await expect(plot).toHaveAttribute('data-curve-ids', /:full$/);
+  expect(requests.at(-1)).toMatchObject({ method:'full', t0:0.15, t1:0.165 });
+  await page.locator('.wave').first().click({position:{x:5,y:10}});
+  await expect(plot).toHaveAttribute('data-curve-ids', /:frame$/);
+  const at = requests.at(-1)?.t0 as number;
+  await page.getByTitle('Play / pause').click();
+  await expect.poll(() => requests.some(r => r.method === 'frame' && r.t0 > at + 0.1)).toBe(true);
+});
+
+test('playback lets a slow spectrum finish before sampling the next frame', async ({ page, server }) => {
+  await page.goto(server.url + '/?token=' + server.token);
+  await openAudio(page, server.audio);
+  await expect(page.getByLabel('Frequency analysis plot')).toHaveAttribute('data-curve-ids', /:frame$/);
+  const frames: number[] = [];
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/spectrum', async route => {
+    const { t0 } = route.request().postDataJSON() as { t0: number };
+    frames.push(t0);
+    if (frames.length === 1) await waiting;
+    await route.continue();
+  });
+  await page.keyboard.press('l');
+  await page.getByTitle('Play / pause').click();
+  try {
+    await expect.poll(() => frames.length).toBeGreaterThan(0);
+    const playhead = page.locator('.measurements > span');
+    const start = await playhead.innerText();
+    await page.waitForTimeout(260);
+    await expect(playhead).not.toHaveText(start);
+    expect(frames).toHaveLength(1);
+  } finally { release(); }
+  await expect.poll(() => frames.length).toBeGreaterThan(1);
+  await page.getByTitle('Play / pause').click();
+  await expect(page.getByLabel('Frame time (s)')).toBeEnabled();
+  await expect.poll(() => frames.at(-1)).toBeCloseTo(Number(await page.getByLabel('Frame time (s)').inputValue()), 5);
 });

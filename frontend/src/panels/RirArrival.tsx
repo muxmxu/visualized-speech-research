@@ -1,3 +1,4 @@
+import { message, useText } from '../language';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { notifications } from '@mantine/notifications';
 import { ApiError, request } from '../api/client';
@@ -34,13 +35,14 @@ async function readSample(lane: Lane, channel: number, sample: number, signal?: 
 }
 
 function report(error: unknown) {
-  if (!(error instanceof ApiError)) notifications.show({ title: 'Could not read RIR samples', message: String(error), color: 'red' });
+  if (!(error instanceof ApiError)) notifications.show({ title: message('Could not read RIR samples'), message: String(error), color: 'red' });
 }
 
 const milliseconds = (seconds: number) => (seconds * 1000).toFixed(3);
 const signed = (value: number) => `${value < 0 ? '−' : '+'}${Number(Math.abs(value).toPrecision(8))}`;
 
 export function RirArrival({ lane, channel, onset, active }: { lane: Lane; channel: number; onset: number | null; active: boolean }) {
+  const t = useText();
   const duration = lane.samples / lane.sr;
   const [visible, setVisible] = useState<Window>([0, duration]);
   const surface = useRef<HTMLDivElement>(null);
@@ -172,20 +174,20 @@ export function RirArrival({ lane, channel, onset, active }: { lane: Lane; chann
   }
 
   const markers = direct ? [direct, ...later] : [];
-  return <section className="rir-card" aria-label="RIR arrivals">
+  return <section className="rir-card" aria-label={t('RIR arrivals')}>
     <div className="rir-card-heading">
-      <h3>Impulse response</h3>
+      <h3>{t('Impulse response')}</h3>
       <div className="rir-arrival-tools">
-        <button type="button" title="Set direct reference by clicking a sample" aria-pressed={settingReference}
-          disabled={reading} onClick={() => setSettingReference(value => !value)}>Set direct reference</button>
-        <button type="button" title="Zoom in around the center (Ctrl/Cmd + wheel)" aria-label="Zoom in on arrival samples" onClick={() => changeWindow(0.5, width / 2)}>+</button>
-        <button type="button" title="Zoom out around the center" aria-label="Zoom out on arrival samples" onClick={() => changeWindow(2, width / 2)}>−</button>
-        <button type="button" title="Show full impulse response" onClick={() => setVisible([0, duration])}>Fit</button>
+        <button type="button" title={t('Set direct reference by clicking a sample')} aria-pressed={settingReference}
+          disabled={reading} onClick={() => setSettingReference(value => !value)}>{t('Set direct reference')}</button>
+        <button type="button" title={t('Zoom in around the center (Ctrl/Cmd + wheel)')} aria-label={t('Zoom in on arrival samples')} onClick={() => changeWindow(0.5, width / 2)}>+</button>
+        <button type="button" title={t('Zoom out around the center')} aria-label={t('Zoom out on arrival samples')} onClick={() => changeWindow(2, width / 2)}>−</button>
+        <button type="button" title={t('Show full impulse response')} onClick={() => setVisible([0, duration])}>{t('Fit')}</button>
       </div>
     </div>
     <div className="rir-axis-grid">
-      <div className="rir-coefficient-axis" aria-label="Signed coefficient axis"><span>+{limit.toFixed(2)}</span><span>0</span><span>−{limit.toFixed(2)}</span></div>
-      <div className="rir-arrival-plot" ref={surface} aria-label="Signed coefficient plot" title="Click after the direct reference to mark an arrival"
+      <div className="rir-coefficient-axis" aria-label={t('Signed coefficient axis')}><span>+{limit.toFixed(2)}</span><span>0</span><span>−{limit.toFixed(2)}</span></div>
+      <div className="rir-arrival-plot" ref={surface} aria-label={t('Signed coefficient plot')} title={t('Click after the direct reference to mark an arrival')}
         onClick={event => {
           const target = event.currentTarget;
           choose(event.clientX - target.getBoundingClientRect().left - target.clientLeft, target.clientWidth);
@@ -195,22 +197,22 @@ export function RirArrival({ lane, channel, onset, active }: { lane: Lane; chann
           const x = (marker.sample / sr - start) / span;
           return x >= 0 && x <= 1 && <div key={marker.sample}
             className={`rir-marker${i === 0 ? ' direct' : ''}${x > 0.83 ? ' align-end' : ''}`}
-            style={{ left: `${x * 100}%` }}><span>{i === 0 ? 'Direct' : `Arrival ${i}`}</span></div>;
+            style={{ left: `${x * 100}%` }}><span>{i === 0 ? t('Direct') : `${t('Arrival')} ${i}`}</span></div>;
         })}
       </div>
-      <div className="rir-delay-axis" aria-label="Delay in milliseconds">
+      <div className="rir-delay-axis" aria-label={t('Delay in milliseconds')}>
         {Array.from({ length: 5 }, (_, i) => <span key={i}>{milliseconds(start + span * i / 4)}</span>)}
       </div>
     </div>
     <div className="rir-arrival-caption">
-      <span>Delay τ (ms) · Signed h[n]</span>
-      <span>{wave?.first === undefined ? 'Min/max overview' : 'Raw samples'}</span>
+      <span>{t('Delay τ (ms) · Signed h[n]')}</span>
+      <span>{wave?.first === undefined ? t('Min/max overview') : t('Raw samples')}</span>
     </div>
-    {settingReference && <p className="rir-inline-status" role="status">Click the new direct reference.</p>}
-    {markers.length > 0 && <table className="rir-table" aria-label="Arrival markers">
-      <thead><tr><th scope="col">Marker</th><th scope="col">Sample</th><th scope="col">τ (ms)</th><th scope="col">h[n]</th><th scope="col">Δτ (ms)</th></tr></thead>
+    {settingReference && <p className="rir-inline-status" role="status">{t('Click the new direct reference.')}</p>}
+    {markers.length > 0 && <table className="rir-table" aria-label={t('Arrival markers')}>
+      <thead><tr><th scope="col">{t('Marker')}</th><th scope="col">{t('Sample')}</th><th scope="col">τ (ms)</th><th scope="col">h[n]</th><th scope="col">Δτ (ms)</th></tr></thead>
       <tbody>{markers.map(({ sample, value }, i) => <tr key={sample}>
-        <th scope="row">{i === 0 ? 'Direct' : `Arrival ${i}`}</th><td>{sample}</td><td>{milliseconds(sample / sr)}</td>
+        <th scope="row">{i === 0 ? t('Direct') : `${t('Arrival')} ${i}`}</th><td>{sample}</td><td>{milliseconds(sample / sr)}</td>
         <td>{signed(value)}</td><td>{milliseconds((sample - markers[0].sample) / sr)}</td>
       </tr>)}</tbody>
     </table>}
