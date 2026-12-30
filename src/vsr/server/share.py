@@ -31,6 +31,8 @@ from vsr.server.routes_listening import register_reading
 
 DEFAULT_PORT = 8790
 PEER_ERRORS = (OSError, ValueError, http.client.HTTPException)
+PEER_SECONDS = 3
+PEER_BYTES = 4 << 20
 
 
 class PeerEntry(BaseModel):
@@ -87,9 +89,16 @@ def peer_catalog(netloc: str, token: str) -> list[dict]:
         headers={"Authorization": f"Bearer {token}"},
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
-    with opener.open(query, timeout=3) as response:
-        # ValidationError is a ValueError, also for bad JSON, lone surrogates and deep nesting.
-        return [entry.model_dump() for entry in PEER_ANSWER.validate_json(response.read())]
+    deadline = time.monotonic() + PEER_SECONDS
+    body = b""
+    with opener.open(query, timeout=PEER_SECONDS) as response:
+        # The timeout covers one read, so a slow or endless answer needs its own limits.
+        while chunk := response.read1(1 << 16):
+            body += chunk
+            if len(body) > PEER_BYTES or time.monotonic() > deadline:
+                raise ValueError("The answer is too slow or too large")
+    # ValidationError is a ValueError, also for bad JSON, lone surrogates and deep nesting.
+    return [entry.model_dump() for entry in PEER_ANSWER.validate_json(body)]
 
 
 def peer_entries(link: str) -> list[dict]:

@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -238,7 +239,7 @@ def test_non_finite_extra_fields_are_sent_as_null(tmp_path, home):
 
 
 @contextlib.contextmanager
-def fake_node(body=b"[]", status=200, location=None):
+def fake_node(body=b"[]", status=200, location=None, pause=0):
     """A registered node that answers every request with the given bytes."""
     hits = []
 
@@ -250,7 +251,10 @@ def fake_node(body=b"[]", status=200, location=None):
                 self.send_header("Location", location)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            with contextlib.suppress(OSError):
+                for i in range(0, len(body), 1000):
+                    self.wfile.write(body[i : i + 1000])
+                    time.sleep(pause)
 
         def log_message(self, *args):
             pass
@@ -312,6 +316,17 @@ def test_malformed_peer_answer_is_one_unreachable_entry(tmp_path, home, body):
         assert set(peer) == {"name", "error"} and peer["name"] == netloc and peer["error"]
         with pytest.raises(ValueError, match="Cannot read the listening service"):
             share.register_source(link)
+
+
+@pytest.mark.parametrize(("limit", "pause"), [("PEER_SECONDS", 0.2), ("PEER_BYTES", 0)])
+def test_a_slow_or_endless_peer_answer_is_cut_off(home, monkeypatch, limit, pause):
+    monkeypatch.setattr(share, limit, 1)
+    with fake_node(b" " * 40_000 + entry_with(), pause=pause) as (netloc, _):
+        with shared_client(f"http://{netloc}/#token=t") as client:
+            started = time.monotonic()
+            [entry] = client.get("/api/listening/catalog").json()
+    assert time.monotonic() - started < 4
+    assert entry == {"name": netloc, "error": "The answer is too slow or too large"}
 
 
 def test_only_the_listed_peer_fields_are_passed_on(home):
