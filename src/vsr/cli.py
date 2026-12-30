@@ -1,7 +1,6 @@
 """Local server command line."""
 
 import argparse
-import contextlib
 import json
 import os
 import secrets
@@ -73,9 +72,9 @@ def running() -> dict | None:
         runtime = json.loads(path.read_text())
         if runtime["hostname"] != socket.gethostname():
             return None
-        # A sandbox may forbid looking at the process; the ping below still proves it runs.
-        with contextlib.suppress(PermissionError):
-            os.kill(runtime["pid"], 0)
+        # No permission counts as not running: the pid may now be another user's, and the ping
+        # would hand the token to whoever holds the port.
+        os.kill(runtime["pid"], 0)
         request(runtime, "ping")
         return runtime
     except (OSError, ValueError, KeyError, urllib.error.URLError):

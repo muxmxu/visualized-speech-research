@@ -181,19 +181,19 @@ def test_cold_start_releases_runtime_and_listener(tmp_path, monkeypatch, failure
         listener.bind(("127.0.0.1", ports[0]))
 
 
-@pytest.mark.parametrize(("error", "found"), [(PermissionError, True), (ProcessLookupError, False)])
-def test_running_server_is_found_when_a_sandbox_hides_its_process(
-    monkeypatch, tmp_path, error, found
-):
+@pytest.mark.parametrize("error", [PermissionError, ProcessLookupError])
+def test_token_is_not_sent_when_the_recorded_process_is_not_ours(monkeypatch, tmp_path, error):
     monkeypatch.setenv("VSR_HOME", str(tmp_path))
     cli.write_runtime("127.0.0.1", 1, "token")
+    sent = []
 
     def kill(pid, signal):
         raise error
 
     monkeypatch.setattr(cli.os, "kill", kill)
-    monkeypatch.setattr(cli, "request", lambda *args: {"ok": True})
-    assert (cli.running() is not None) == found
+    monkeypatch.setattr(cli, "request", lambda *args: sent.append(args))
+    assert cli.running() is None
+    assert sent == []
 
 
 def test_existing_server_opens_paths_and_browser(monkeypatch, tmp_path):
