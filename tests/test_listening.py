@@ -221,6 +221,39 @@ def test_listening_api_is_read_only_until_explicit_import(pack):
         assert sf.info(copy).frames == 1600
 
 
+def test_return_from_listening_preserves_edits_and_focuses_requested_sources(pack):
+    manifest = pack / "manifest.json"
+    contents = json.loads(manifest.read_text())
+    contents["scenes"][0]["files"]["sep"] = {"file": "sep.wav"}
+    manifest.write_text(json.dumps(contents))
+    with TestClient(create_app("secret", "cpu"), headers=AUTH) as client:
+
+        def enter(scene, *indices):
+            result = client.post(
+                "/api/listening/edit", json={"path": str(pack), "scene": scene, "indices": indices}
+            )
+            assert result.status_code == 200, result.text
+            return result.json()["lanes"]
+
+        [original] = enter(0, 0)
+        url = f"/api/lanes/{original['id']}"
+        client.patch(url, json={"name": "My edit", "mute": True, "offset": 0.25})
+        response = client.post(url + "/edit", json={"op": "gain", "params": {"gain_db": -3}})
+        assert response.status_code == 200, response.text
+        [other] = enter(1, 0)
+        [restored] = enter(0, 0)
+        assert restored["id"] == original["id"] and restored["dirty"]
+        assert restored["offset"] == 0.25 and restored["name"] == "My edit"
+        assert restored["solo"] and not restored["mute"]
+        [first, second] = enter(0, 1, 0)
+        assert first["solo"] and not second["solo"]
+        assert second["id"] == original["id"]
+        lanes = client.get("/api/session").json()["lanes"]
+        assert [lane["id"] for lane in lanes] == [first["id"], original["id"], other["id"]]
+        assert not lanes[-1]["solo"]
+        assert client.post(url + "/undo").status_code == 200
+
+
 @pytest.mark.parametrize("mismatch", ["sha256", "channels", "frames", "sample_rate"])
 def test_mismatched_file_refused_before_listening_or_edit(pack, mismatch):
     manifest = pack / "manifest.json"
@@ -246,3 +279,71 @@ def test_listen_launch_uses_separate_workspace_and_an_encoded_path(pack, monkeyp
     assert cli.home() == pack.parent / ".vsr" / "listening"
     assert opened[0].endswith("#listen=" + cli.quote(str(pack), safe=""))
     assert "local%20comparison" in opened[0]
+
+
+def test_manifest_only_catalog_and_playback_use_local_scene_files(pack):
+    (pack / "comparison.toml").unlink()
+    manifest = pack / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "scenes": [
+                    {
+                        "dir": folder,
+                        "files": {
+                            "reference": {
+                                "path": "original/collection/"
+                                + folder
+                                + "/very_long_original_name.wav"
+                            },
+                            "sep": {"file": "sep.wav"},
+                        },
+                    }
+                    for folder in ["second", "first"]
+                ]
+            }
+        )
+    )
+    with TestClient(create_app("secret", "cpu"), headers=AUTH) as client:
+
+        def post(endpoint, path, **data):
+            response = client.post("/api/listening/" + endpoint, json={"path": str(path), **data})
+            assert response.status_code == 200, response.text
+            return response
+
+        [choice] = post("catalog", pack.parent).json()
+        assert choice["root"] == str(pack)
+        [choice] = post("catalog", pack / "first" / "sep.wav").json()
+        assert choice["scene"] == 1 and choice["condition"] == 1
+        config = post("pack", pack).json()["config"]
+        assert [item["label"] for item in config["conditions"]] == ["reference", "sep"]
+        _, header = decode_frame(post("scene", pack, scene=1).content)
+        assert [t["file"] for t in header["tracks"]] == [
+            "first/very_long_original_name.wav",
+            "first/sep.wav",
+        ]
+        assert not (pack / "comparison.toml").exists()
+        assert client.get("/api/session").json()["lanes"] == []
+
+
+def test_launch_directory_pack_and_metadata_without_importing_lanes(pack, monkeypatch):
+    ordinary = pack.parent / "not a listening pack #1"
+    ordinary.mkdir()
+    (ordinary / "manifest.json").write_text('{"icons": []}')
+    runtime = {"port": 12345, "token": "secret"}
+    monkeypatch.setattr(cli, "running", lambda: runtime)
+    opened = []
+    monkeypatch.setattr(cli.webbrowser, "open", lambda url: opened.append(url))
+    monkeypatch.setattr(cli, "request", lambda *args: pytest.fail(str(args)))
+    for target in (pack, pack / "manifest.json", pack / "comparison.toml", pack.parent, ordinary):
+        monkeypatch.setattr(sys, "argv", ["vsr", str(target)])
+        cli.main()
+        mode = "dir" if target == ordinary else "listen"
+        assert opened.pop().endswith(f"#{mode}=" + cli.quote(str(target), safe=""))
+
+
+def test_serve_with_pack_prints_direct_url(pack, monkeypatch, capsys):
+    monkeypatch.setattr(cli.uvicorn, "run", lambda app, **kwargs: None)
+    monkeypatch.setattr(sys, "argv", ["vsr", "serve", str(pack), "--port", "0", "--no-browser"])
+    cli.main()
+    assert capsys.readouterr().out.strip().endswith("#listen=" + cli.quote(str(pack), safe=""))

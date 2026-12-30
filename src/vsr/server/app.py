@@ -457,7 +457,7 @@ def create_app(
             lane = find(lane_id)
             changes = body.model_dump(exclude_unset=True, exclude_none=True)
             if "offset" in changes:
-                session.set_offset(lane, changes.pop("offset"))
+                session.record_offset(lane, changes.pop("offset"))
             for key, value in changes.items():
                 setattr(lane, key, value)
             result = lane.metadata()
@@ -718,7 +718,7 @@ def create_app(
     register_listening(app, session, _heavy_compute, connections)
     register_analysis(app, session, find_audio, _heavy_compute)
     register_analyzers(app, session, find, connections, _heavy_compute, analyzers)
-    register_edit(app, session, find_audio, _heavy_compute, connections)
+    register_edit(app, session, find, find_audio, _heavy_compute, connections)
     datasets = register_datasets(
         app, analyzers, session, connections, home() / "cache" / "datasets.sqlite"
     )

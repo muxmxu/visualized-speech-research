@@ -137,5 +137,94 @@ test('listen switches synchronized sources, isolates scenes and sends a pair to 
   await button('试听').click();
   await expect(page.locator('.lr-summary')).toContainText('Scene 2');
   await expect(page.getByLabel('A 条件')).toHaveValue('1');
+  await page.keyboard.press('a');
+  await button('工作台').click();
+  await expect(names.first()).toHaveValue('Voice a');
+  await expect(names.last()).toHaveValue('Voice b');
+  await expect(names).toHaveCount(2);
+  await expect(page.locator('.file-list [aria-current=true]')).toHaveAttribute('title','a.wav');
+  await expect(page.locator('.selected-view').getByLabel('Lane name')).toHaveValue('Voice a');
   await page.close();
+});
+
+test('Workbench follows the current WAV, directory and loop without duplicating edits', async ({page, server}) => {
+  const pack = join(await realpath(server.home), 'my pack');
+  const scene = join(pack, 'outputs', 'scene 02');
+  await mkdir(scene, {recursive: true});
+  await writeFile(join(scene, 'a.wav'), server.bytes);
+  await writeFile(join(scene, 'b.wav'), server.bytes);
+  await writeFile(join(pack, 'comparison.toml'), ['a','b'].map(id =>
+    `[[conditions]]\nid="${id}"\nlabel="Model ${id}"\nnote="Source ${id}"\n`).join(''));
+  await writeFile(join(pack, 'manifest.json'), JSON.stringify({ scenes: [
+    { dir: 'scene 02', tracks: { a: {file:'outputs/scene 02/a.wav'}, b: {file:'outputs/scene 02/b.wav'} } },
+  ] }));
+  await page.goto(`${server.url}/?token=${server.token}#listen=${encodeURIComponent(pack)}`);
+  const button = (name: string) => page.getByRole('button', {name, exact:true});
+  const plot = page.getByLabel('波形 Model b', {exact:true});
+  const box = await plot.boundingBox();
+  if (!box) throw new Error('Waveform is missing');
+  await page.mouse.move(box.x+box.width*.2,box.y+12);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width*.8,box.y+12);
+  await page.mouse.up();
+  await button('暂停').click();
+  const position = parseFloat(await page.locator('.lr-clock').innerText());
+  await button('工作台').click();
+  await expect(page.getByLabel('Directory', {exact:true})).toHaveValue(scene);
+  await expect(page.locator('.file-list [aria-current=true]')).toHaveAttribute('title','b.wav');
+  await expect(page.locator('.file-list button')).toHaveCount(2);
+  const name = page.getByLabel('Lane name');
+  await expect(name).toHaveValue('Model b');
+  await expect(page.getByLabel('Spectrogram Model b')).toBeVisible();
+  await expect(page.getByTitle('Loop (L)')).toHaveAttribute('aria-pressed','true');
+  expect(Number(await page.getByLabel('Start',{exact:true}).inputValue())).toBeCloseTo(.2,2);
+  expect(Number(await page.getByLabel('End',{exact:true}).inputValue())).toBeCloseTo(.8,2);
+  await expect(page.locator('.measurements')).toContainText(position.toFixed(3));
+  await name.fill('Local edit');
+  await name.press('Enter');
+  await expect(page.getByLabel('Spectrogram Local edit')).toBeVisible();
+  await button('试听').click();
+  await expect(page.locator('.lr-bottom')).toContainText('Model b');
+  await expect(page.locator('.lr-selection')).toBeVisible();
+  await button('工作台').click();
+  await expect(page.locator('.listen-room')).toBeHidden();
+  await expect(name).toHaveCount(1);
+  await expect(name).toHaveValue('Local edit');
+});
+
+test('plain vsr routes a folder, a manifest and a specific WAV into the same scene', async ({page,server})=>{
+  const home=await realpath(server.home);
+  const folder=join(home,'ordinary folder #1');
+  const pack=join(home,'old pack');
+  const capture=join(home,'browser');
+  await mkdir(folder);
+  await writeFile(capture,'#!/bin/sh\nprintf "%s" "$1" > "$VSR_HOME/url"\n',{mode:0o700});
+  const scenes = ['01','02'].map(dir=>({dir,files:{reference:{file:'a.wav'},model:{file:'b.wav'}}}));
+  for (const {dir} of scenes) {
+    await mkdir(join(pack,dir),{recursive:true});
+    for (const file of ['a.wav','b.wav']) await writeFile(join(pack,dir,file),server.bytes);
+  }
+  await writeFile(join(pack,'manifest.json'),JSON.stringify({scenes}));
+  async function launch(target:string) {
+    await promisify(execFile)('uv',['run','--no-sync','--project',resolve('..'),'vsr',target],{
+      env:{...process.env,VSR_HOME:home,BROWSER:`${JSON.stringify(capture)} %s`},
+    });
+    await page.goto(await readFile(join(home,'url'),'utf8'));
+  }
+  await launch(folder);
+  const directory=page.getByLabel('Directory',{exact:true});
+  await expect(directory).toHaveValue(folder);
+  await expect(page.getByLabel('Lane name')).toHaveCount(0);
+  await launch(pack);
+  await expect(page.locator('.lr-track')).toHaveCount(2);
+  await expect(page.getByLabel('Lane name')).toHaveCount(0);
+  await page.getByRole('button',{name:'工作台',exact:true}).click();
+  await expect(directory).toHaveValue(join(pack,'01'));
+  await launch(join(pack,'02','b.wav'));
+  await expect(directory).toHaveValue(join(pack,'02'));
+  await expect(page.locator('.selected-view').getByLabel('Lane name')).toHaveValue('model');
+  await expect(page.locator('.file-folder')).toHaveText('02');
+  await page.getByRole('button',{name:'试听',exact:true}).click();
+  await expect(page.locator('.lr-summary')).toContainText('02');
+  await expect(page.locator('.lr-bottom')).toContainText('model');
 });

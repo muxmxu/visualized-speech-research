@@ -83,8 +83,9 @@ CLI（入口 `vsr = vsr.cli:main`）：
 - macOS 可双击仓库根目录的 `VSR.command`，复用本地虚拟环境与构建产物。缺少环境时执行 `uv sync --frozen`，缺少前端或源码更新后执行 `npm run build`（首次使用以 `npm ci` 安装依赖）。
 - `vsr [paths...]`：若本机已有运行中的 server（`$VSR_HOME/runtime.json` 存在、pid 存活、`/api/ping` 可达），把 paths 交给它打开并打开浏览器；否则启动 server、打开浏览器、加载 paths。
 - `vsr listen [路径]` 直接打开对比试听。路径可为试听包目录、包内配置文件、试听目录、任务目录、agent_workspace 或项目根。macOS 下双击 `Listen.command` 进入同一模式。两种启动方式默认使用独立的 `~/.vsr/listening` 服务目录，显式 VSR_HOME 优先。浏览器按当前 origin 记住最近一次成功打开的目录。
-- 使用 `vsr 包目录/comparison.toml` 或 `vsr 场景目录` 可直接把首个或指定场景的全部条件载入工作台。对已有的本地生成页使用 `vsr 包目录/index.html` 或 `vsr 包目录/compare.html` 会分别打开原页面和首场景工作台。
-- `vsr serve [--host 127.0.0.1] [--port 8765] [--no-browser] [--dev]`。端口被占用时依次尝试后续 10 个端口。`--dev`：不打开浏览器，打印 Vite dev server 地址（带 token）。
+- `vsr 音频文件` 在工作台定位到文件及其目录。若 WAV 属于试听包，从工作台首次进入「试听」时选中对应场景与条件。`vsr 普通目录` 在 Files 中浏览该目录。`vsr 场景目录` 保留整组打开行为。对已有的本地生成页使用 `vsr 包目录/index.html` 或 `vsr 包目录/compare.html` 会分别打开原页面和首场景工作台。
+- `vsr 试听包目录`、`vsr 包目录/manifest.json`、`vsr 包目录/comparison.toml` 或传入按 §7 可发现试听包的项目目录时，在默认服务上直接打开 VSR 试听页。页面按清单动态生成，不写入包目录。启动地址通过 URL fragment 中的 `listen`、`dir` 或 `file` 传递编码后的绝对路径。
+- `vsr serve [路径] [--host 127.0.0.1] [--port 8765] [--no-browser] [--dev]`。可传入单个音频、目录或试听包。端口被占用时依次尝试后续 10 个端口。`--dev`：不打开浏览器，打印 Vite dev server 地址（带 token）。
 
 安全（不可省略）：
 
@@ -197,10 +198,10 @@ Session 与文件：
 - `GET /ping`
 - `GET /session` → lanes 元数据列表（不含数组）
 - `GET /fs/list?path=` → 目录项（name、is_dir、size、mtime），只列目录与支持的扩展名
-- `POST /listening/catalog {path}` 按配置更新时间从新到旧列出指定目录下的试听包。支持直接子目录、`listening/*`、`*/listening/*` 和 `agent_workspace/*/listening/*`。也可传单包或其 comparison.toml、manifest.json、index.html、compare.html。
-- `POST /listening/pack {path}` 读取包目录中的 comparison.toml 和 manifest.json，返回比较问题、条件、场景及来源。至少两个条件。按 conditions 顺序将唯一的 id 与每个场景的 tracks 或 files 匹配。旧清单的绝对路径只取文件名，在本地场景目录中定位。拒绝越界、symlink、重复文件与条件不匹配。
+- `POST /listening/catalog {path}` 按配置更新时间从新到旧列出指定目录下的试听包。支持直接子目录、`listening/*`、`*/listening/*` 和 `agent_workspace/*/listening/*`。也可传单包或其 comparison.toml、manifest.json、index.html、compare.html。传入场景目录或包内 WAV 时，返回匹配的场景序号和 WAV 对应的条件序号。
+- `POST /listening/pack {path}` 读取包目录中的 manifest.json 和可选的 comparison.toml，返回比较问题、条件、场景及来源。至少两个条件。按 conditions 顺序将唯一的 id 与每个场景的 tracks 或 files 匹配。无配置时以第一场清单中的条件 ID 和顺序生成标签，沿用清单校验。旧清单的绝对路径只取文件名，在本地场景目录中定位。仅有清单时，若生产环境的相对 path 在包内不存在，也按本地场景和文件名定位。拒绝越界、symlink、重复文件与条件不匹配。
 - `POST /listening/scene {path, scene}` 按从零开始的序号读取当前场景的非空 mono 或 stereo PCM16 WAV，核对清单中提供的 SHA-256、采样率、声道、帧数和样本宽度。返回 framed PCM [C,N] 和峰值概览，附来源及采样率。`POST /listening/spectra` 参数相同，按需返回 framed u8 频谱和共用色标上限。读取错误返回 422，在试听区显示原因。
-- `POST /listening/edit {path, scene, indices}` 核对后一次性将当前条件或一对不同的条件加入工作台，返回新增 lanes。当前条件排第一并单独 Solo，保留原有轨道。试听来源只允许 Save As。
+- `POST /listening/edit {path, scene, indices}` 核对后一次性将当前条件或一对不同的条件置于工作台顶部，按请求顺序返回 lanes。按本地 WAV 的完整路径复用已打开的第一条试听轨，保留编辑和撤销记录。当前条件排第一、取消静音并单独 Solo，保留其余轨道。试听来源只允许 Save As。
 - `POST /open {paths}` → 音频文件直接成为 lane；tensor 文件返回 `{needs_interpretation: true, path, tree}`（§10）
 
 `vsr [paths...]` 含 tensor 文件时，CLI 把以调用方工作目录解析得到的绝对路径交给同一 server，由本次打开的浏览器页接续解释流程。冷启动在 server 开始处理请求前登记路径，并在应用 lifespan 启动时安装过期回调。热启动用现有的鉴权 `POST /open {paths}` 加私有请求头 `X-VSR-Open-Launch: stage` 登记，返回 `{"launch_id": "<id>"}`。CLI 根据 runtime 发出的探测、设置和打开请求均直连本机回环地址，不经环境代理。每次调用使用由 `secrets.token_urlsafe(32)` 生成的独立一次性标识，格式为 43 个 URL-safe 字符。CLI 沿用 §4 的 token 启动地址，只在 URL fragment 附加 `#open=<id>`。前端初始化时用 `history.replaceState` 移除该 fragment，然后用带 Bearer token 的 `POST /open {"paths":[]}` 加 `X-VSR-Open-Launch: <id>` 领取。领取会在读取文件前原子移除登记项，成功后返回单 tensor 的既有解释响应，或对多路径返回 `{"lanes":[...],"interpretations":[...]}`。两数组各自保留参数顺序，`interpretations` 中每项沿用单 tensor 的 `{needs_interpretation: true, path, tree}` 结构。所有文件读取与检查成功后才发布音频 lanes，前端依次使用 §10 的解释对话框，当前项确认成功或取消后进入下一项。未领取的路径只存于 server 内存，最多保留 5 分钟且同时最多 64 项。登记的列表须由绝对路径组成，且至少含一项 §10 支持的 tensor 扩展名（忽略大小写）。非法登记、非空路径领取或非法头返回 422，未知、已领取（含领取后文件处理失败）或过期的标识返回 404，登记满额返回 429，均使用本节错误 body。私有流程的成功响应使用 `Cache-Control: no-store`。浏览器只在当前页面内存中持有领取所得的路径和 tensor tree。此请求头仅用于 CLI 与本应用页面的接续流程。不带该头的 `POST /open` 以及 `POST /upload` 沿用原有请求与响应。
@@ -408,7 +409,8 @@ Human 的要求：UI 必须友好，交互可以直接照 Audition。
 
 - 点击条件名切换试听，点击波形或频谱定位，拖动选段循环。空格暂停或继续，1–9 选条件，方向键上下切换场景、左右跳一秒，L 循环，M 静音，Esc 清除选区，? 查看快捷键。每次只播一个源，按真实声道与采样率创建 Web Audio 缓冲。
 - A/B 只显示两条，可用选择器替换或交换位置，按 A 或 B 切换。数字键选择组外条件时替换 B。展开频谱时按 L、R 或 Mono 显示当前条件或 A/B，时间和频率可分别缩放和平移，Shift 拖动平移。切换条件保留共同时间内的进度、选段与视窗，切换场景时保留条件选择并清空时间状态。
-- 「编辑当前音频」和「编辑 A/B」带入播放位置和时间选段。工作台保留可编辑的 label、说明 note 与独立的来源路径。返回试听时保留本轮场景和选段。
+- 「工作台」与底部编辑按钮共用同一操作。单条模式打开当前条件，A/B 模式打开两条并选中当前听的那一条。Files 定位到当前 WAV 的实际父目录并高亮文件，Lanes 显示对应轨道。没有打开试听包时可直接返回工作台。
+- 进入时暂停试听，将播放位置、时间选段和循环状态带入工作台。复用已编辑的轨道时，按当前时长限制范围，再加上轨道的时间偏移。保留可编辑的 label、说明 note 与独立的来源路径。返回试听时保留本轮场景和选段。
 
 ## 10. Tensor 载入与推送
 
@@ -562,6 +564,8 @@ M5 同时交付 `docs/plugins.md`：一页插件编写说明，含上面 F0 例�
 - 安全：幅度 > −6 dBFS 时 UI 要求二次确认。"Preview" 按钮以 −30 dBFS 播放 1 s 扫频，用于确认接线（`/rir/sweep_preview`）。
 
 ## 15. 编辑
+
+V 拖动或提交 Offset 修改时，每次实际移动在会话历史中记录一步。撤销和重做同步平移派生轨，保持音频内容、version、dirty 状态不变。位置未变时保留重做历史。关闭轨道时移除对应的位置记录。
 
 作用于 audio lane 的选区（无选区时作用于整条；cut / delete / trim 必须有选区）：
 
@@ -792,3 +796,9 @@ D62（2026-12-24）：按 Human 的试听需求扩展 §4、§7 和 §9.2 的路
 D63（2026-12-29）：按 Human 确认的范围扩展 §4、§7、§8、§9、§15，增加单文件频率分析、选区 EQ、相位、振幅、响度、诊断与自由擦除。计算由现有后端依赖完成，保留原文件显式保存要求，不增加 Remix 或音频交付流程。macOS 入口 VSR.command 在缺少项目环境或前端构建已过期时使用现有 uv 和 npm 工作流准备工作区，再调用 vsr。
 
 D64（2026-12-30）：按 Human 要求将 RA 试听整理为 VSR 的简洁模式，沿用本地试听包和独立离线页。§4、§7、§8.8、§9.8 定义入口、读取、试听与编辑。复用说明见仓库的 `skills/vsr-listening/SKILL.md`。
+
+D65（2026-12-30）：按 Human 反馈，试听页的「工作台」直接打开当前样本及目录。重复进入时按完整路径复用试听轨，避免不同场景中的同名文件混淆。见 §7、§9.8。
+
+D66（2026-12-30）：按 Human 要求支持按路径启动，自动发现试听包并读取仅有 manifest.json 的旧包。§4、§7 更新 D62 中直接传入 comparison.toml 的行为。
+
+D67（2026-12-30）：按 Human 确认，V 和 Offset 共用会话撤销历史。位置记录只保存偏移值，见 §15。

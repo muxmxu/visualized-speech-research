@@ -43,6 +43,26 @@ def history(client, lane, action="undo"):
     return response.json()["lanes"]
 
 
+def test_offset_history_interleaves_with_audio_edits(client, tmp_path):
+    lane = open_audio(client, tmp_path / "tone.wav", np.ones((1, 100), np.float32), 100)
+    url = f"/api/lanes/{lane['id']}"
+    [edited] = edit(client, lane, "gain", params={"gain_db": -6})
+    moved = client.patch(url, json={"offset": -0.5}).json()
+    assert moved == edited | {"offset": -0.5}
+    assert history(client, moved) == [edited]
+    assert client.patch(url, json={"offset": 0}).json() == edited
+    assert history(client, edited, "redo") == [moved]
+    assert history(client, lane) == [edited]
+    [restored] = history(client, lane)
+    assert not restored["dirty"] and restored["offset"] == 0
+    shifted = client.patch(url, json={"offset": 1.25}).json()
+    assert shifted == restored | {"offset": 1.25}
+    assert history(client, lane, "redo") == []
+    other = open_audio(client, tmp_path / "other.wav", np.ones((1, 100), np.float32), 100)
+    assert client.delete(url).is_success
+    assert history(client, other) == []
+
+
 def pcm(client, lane):
     response = client.get(
         f"/api/lanes/{lane['id']}/pcm",
@@ -118,7 +138,11 @@ def test_time_edit_and_bitwise_undo(client, tmp_path, op, params):
 
     changed = edit(client, lane, op, start, end, params)
     if op == "copy":
+        # Copy adds no step. Undo reaches the initial placement made by open_audio.
+        assert client.get("/api/session").json()["lanes"] == [lane]
+        assert history(client, lane) == [lane | {"offset": 0}]
         assert changed == history(client, lane) == []
+        assert history(client, lane, "redo") == [lane]
         assert client.get("/api/session").json()["lanes"] == [lane]
         assert_restored(client, lane, audio)
         return

@@ -5,7 +5,7 @@ import tomllib
 from pathlib import Path
 
 import soundfile as sf
-from pydantic import AliasChoices, BaseModel, Field, JsonValue
+from pydantic import AliasChoices, BaseModel, Field, JsonValue, ValidationError
 
 
 class Condition(BaseModel):
@@ -68,44 +68,101 @@ def read_pack(pack: Path) -> tuple[Comparison, Manifest]:
     config, manifest = pack / "comparison.toml", pack / "manifest.json"
     if config.is_symlink() or manifest.is_symlink():
         raise ValueError("Listening metadata must not be symlinks")
-    with config.open("rb") as stream:
-        comparison = Comparison.model_validate(tomllib.load(stream))
     contents = Manifest.model_validate_json(manifest.read_bytes())
     if len({Path(scene.dir) for scene in contents.scenes}) != len(contents.scenes):
         raise ValueError("Duplicate scene directory")
+    if config.is_file():
+        with config.open("rb") as stream:
+            comparison = Comparison.model_validate(tomllib.load(stream))
+    else:
+        comparison = Comparison(
+            title=pack.name,
+            conditions=[Condition(id=key, label=key, note="") for key in contents.scenes[0].tracks],
+        )
+        # Older standalone manifests use path for the producer's location and file
+        # for a local relative path. Keep local subtrees when they are present.
+        for scene in contents.scenes:
+            for record in scene.tracks.values():
+                if isinstance(record, Track) and record.path and not record.file:
+                    name = Path(record.path)
+                    if (
+                        not name.is_absolute()
+                        and ".." not in name.parts
+                        and not (pack / name).exists()
+                    ):
+                        record.file = name.name
     return comparison, contents
 
 
+def is_pack(root: Path) -> bool:
+    manifest = root / "manifest.json"
+    if not manifest.is_file() or manifest.is_symlink():
+        return False
+    if (root / "comparison.toml").is_file():
+        return True
+    # A manifest.json in an arbitrary folder may describe a different application.
+    try:
+        contents = Manifest.model_validate_json(manifest.read_bytes())
+    except ValidationError:
+        return False
+    return len(contents.scenes[0].tracks) >= 2
+
+
+def pack_roots(source: Path) -> list[Path]:
+    if is_pack(source):
+        return [source]
+    patterns = (
+        "*/manifest.json",
+        "listening/*/manifest.json",
+        "*/listening/*/manifest.json",
+        "agent_workspace/*/listening/*/manifest.json",
+    )
+    roots = {
+        p.parent
+        for pattern in patterns
+        for p in source.glob(pattern)
+        if p.resolve() == p and is_pack(p.parent)
+    }
+
+    def modified(root):
+        config = root / "comparison.toml"
+        return (config if config.is_file() else root / "manifest.json").stat().st_mtime_ns
+
+    return sorted(roots, key=modified, reverse=True)
+
+
 def catalog(source: Path) -> list[dict]:
-    """List only explicit pack, listening, task or workspace locations."""
+    """List packs or locate the exact source selected in the workbench."""
+    if source.is_file() and source.suffix.lower() == ".wav":
+        match = locate_scene(source.parent)
+        if match:
+            root, index, tracks = match
+            if source in tracks:
+                return [
+                    {
+                        "root": str(root),
+                        "name": root.name,
+                        "scene": index,
+                        "condition": list(tracks).index(source),
+                    }
+                ]
+        raise ValueError("WAV is not part of a listening scene")
     if source.is_file():
         if source.name not in {"comparison.toml", "manifest.json", "index.html", "compare.html"}:
-            raise ValueError("Choose a listening pack or its comparison.toml")
-        source = source.parent
-    if not source.is_dir():
-        raise ValueError("Listening directory not found")
-    if (source / "comparison.toml").is_file():
-        paths = [source / "comparison.toml"]
+            raise ValueError("Choose a listening pack or its manifest.json")
+        roots = [source.parent]
+    elif source.is_dir():
+        roots = pack_roots(source)
+        if not roots:
+            match = locate_scene(source)
+            if match:
+                root, index, _ = match
+                return [{"root": str(root), "name": root.name, "scene": index}]
     else:
-        patterns = [
-            "*/comparison.toml",
-            "listening/*/comparison.toml",
-            "*/listening/*/comparison.toml",
-            "agent_workspace/*/listening/*/comparison.toml",
-        ]
-        paths = sorted(
-            {
-                p
-                for pattern in patterns
-                for p in source.glob(pattern)
-                if p.resolve() == p and (p.parent / "manifest.json").is_file()
-            },
-            key=lambda p: p.stat().st_mtime_ns,
-            reverse=True,
-        )
-    if not paths:
-        raise ValueError("No listening packs with comparison.toml and manifest.json")
-    return [{"root": str(path.parent), "name": path.parent.name} for path in paths]
+        raise ValueError("Listening directory not found")
+    if not roots:
+        raise ValueError("No listening packs with a scene manifest.json")
+    return [{"root": str(root), "name": root.name} for root in roots]
 
 
 def verified_audio(path: Path, raw: Track | str):
@@ -136,32 +193,31 @@ def verified_audio(path: Path, raw: Track | str):
         return audio.read(dtype="float32", always_2d=True).T.copy(), audio.samplerate
 
 
+def locate_scene(source: Path) -> tuple[Path, int, dict[Path, Condition]] | None:
+    for pack in source.parents:
+        if is_pack(pack):
+            break
+    else:
+        return None
+    directory = source.relative_to(pack)
+    comparison, manifest = read_pack(pack)
+    suffixes = {directory.relative_to(parent) for parent in directory.parents}
+    matches = [i for i, item in enumerate(manifest.scenes) if Path(item.dir) in suffixes]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError(f"Ambiguous listening scene: {directory}")
+    index = matches[0]
+    return pack, index, resolve_tracks(pack, comparison.conditions, manifest.scenes[index])
+
+
 def scene_tracks(source: Path) -> dict[Path, Condition]:
     """Resolve a comparison.toml or one of its scene folders in presentation order."""
     if source.is_dir():
-        for pack in source.parents:
-            if (pack / "comparison.toml").is_file() and (pack / "manifest.json").is_file():
-                break
-        else:
-            return {}
-        directory = source.relative_to(pack)
-    else:
-        pack = source.parent
-        directory = None
-
-    comparison, manifest = read_pack(pack)
-    scenes = manifest.scenes
-    if directory is None:
-        scene = scenes[0]
-    else:
-        suffixes = {directory.relative_to(parent) for parent in directory.parents}
-        matches = [item for item in scenes if Path(item.dir) in suffixes]
-        if not matches:
-            return {}
-        if len(matches) != 1:
-            raise ValueError(f"Ambiguous listening scene: {directory}")
-        scene = matches[0]
-    return resolve_tracks(pack, comparison.conditions, scene)
+        match = locate_scene(source)
+        return match[2] if match else {}
+    comparison, manifest = read_pack(source.parent)
+    return resolve_tracks(source.parent, comparison.conditions, manifest.scenes[0])
 
 
 def resolve_tracks(pack: Path, conditions: list[Condition], scene: Scene) -> dict[Path, Condition]:

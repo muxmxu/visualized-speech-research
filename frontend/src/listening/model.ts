@@ -3,7 +3,7 @@ import { body, request } from '../api/client';
 
 export type Pair = [number, number];
 export type Interval = Pair | null;
-export type PackChoice = { root: string; name: string };
+export type PackChoice = { root: string; name: string; scene?: number; condition?: number };
 export type Condition = { id: string; label: string; note: string; description: string; facts: unknown };
 export type Scene = { dir: string; sample_id: string; r: number | string | null; speakers: unknown; info: string };
 export type Pack = {

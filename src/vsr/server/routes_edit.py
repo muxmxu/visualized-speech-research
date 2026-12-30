@@ -150,7 +150,7 @@ def save_target(lane: Lane, lanes: list[Lane], path: str | None) -> Path:
     return source
 
 
-def register_edit(app, session, find_audio, heavy_compute, connections):
+def register_edit(app, session, find, find_audio, heavy_compute, connections):
     def apply_edit(lane_id, body):
         op, p = body.op, body.params
         with heavy_compute, session.lock:
@@ -284,7 +284,7 @@ def register_edit(app, session, find_audio, heavy_compute, connections):
 
     async def move_history(lane_id: str, redo: bool):
         with session.lock:
-            find_audio(lane_id)
+            find(lane_id)
             changed = session.move_history(redo)
             metadata = None if changed is None else [lane.metadata() for lane in changed]
         return await publish(metadata)

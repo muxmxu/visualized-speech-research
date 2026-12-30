@@ -83,3 +83,37 @@ test('deletes the selected spectral band, undoes it, and saves an edited copy', 
   expect((await readFile(destination)).toString('ascii', 8, 12)).toBe('WAVE');
   expect(await readFile(server.audio)).toEqual(server.bytes);
 });
+
+test('V drag and typed Offset share a single undo and redo sequence', async ({page, server}) => {
+  await page.goto(`${server.url}/?token=${server.token}`);
+  const response = await page.request.post(`${server.url}/api/open`, {
+    headers: {Authorization: `Bearer ${server.token}`}, data: {paths:[server.audio]},
+  });
+  expect(response.ok()).toBe(true);
+  const offset = page.getByLabel('Offset',{exact:true});
+  await expect(offset).toHaveValue('0');
+  await page.keyboard.press('0');
+  await page.getByTitle('Move lane (V)').click();
+  const box = await page.getByLabel('Waveform tone.wav').boundingBox();
+  if (!box) throw new Error('Expected the audio waveform');
+  await page.mouse.move(box.x+box.width*.25,box.y+20);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width*.5,box.y+20,{steps:6});
+  await page.mouse.up();
+  await expect(offset).not.toHaveValue('0');
+  const dragged = await offset.inputValue();
+  expect(Number(dragged)).toBeCloseTo(.25,2);
+  await offset.fill('-0.125');
+  const saved = page.waitForResponse(r => r.request().method()==='PATCH' && r.ok());
+  await offset.press('Enter');
+  await saved;
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(offset).toHaveValue(dragged);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(offset).toHaveValue('0');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(offset).toHaveValue(dragged);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(offset).toHaveValue('-0.125');
+  await expect(page.getByLabel('Unsaved changes')).toHaveCount(0);
+});

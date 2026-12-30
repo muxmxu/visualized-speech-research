@@ -108,10 +108,17 @@ def register_listening(app, session, heavy, connections):
     async def edit(body: ImportRequest):
         lanes = await run_in_threadpool(checked, scene_data, body, "edit")
         with session.lock:
+            # Prefer the topmost open copy. Its edits and history belong to its lane ID.
+            opened = {}
             for previous in session.lanes:
                 previous.solo = False
+                if previous.listening_note is not None:
+                    opened.setdefault(previous.source, previous)
+            lanes = [opened.get(lane.source, lane) for lane in lanes]
+            focused = {lane.id for lane in lanes}
+            lanes[0].mute = False
             lanes[0].solo = True
-            session.lanes[:0] = lanes
+            session.lanes[:] = lanes + [lane for lane in session.lanes if lane.id not in focused]
             result = [lane.metadata() for lane in lanes]
         await connections.broadcast()
         return {"lanes": result}

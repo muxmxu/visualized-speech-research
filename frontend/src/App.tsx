@@ -5,9 +5,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { notifications } from '@mantine/notifications';
 import { Loader, Modal } from '@mantine/core';
-import { IconHeadphones, IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconPlayerRecord, IconRepeat, IconCursorText, IconArrowsMove, IconDots, IconEraser } from '@tabler/icons-react';
+import { IconFolderOpen, IconHeadphones, IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconPlayerRecord, IconRepeat, IconCursorText, IconArrowsMove, IconDots, IconEraser } from '@tabler/icons-react';
 import { ApiError, analyze, analyzers, armRecording, audioDevices, body, calibrateRecording, editLane, json, mixdown, notifyApiFailure, request, saveLane, startRecording, stepHistory, stopRecording, token } from './api/client';
 import { Listening } from './listening/Listening';
+import { limitSelection } from './listening/model';
 import { decodeFrame } from './api/frame';
 import type { FrameArray } from './api/frame';
 import { isSpectralLane, laneDuration } from './api/types';
@@ -164,7 +165,7 @@ function LanePlot({ lane, view, onWidth, selection, setSelection, setPlayhead, t
       setSelection([Math.min(start, finish), Math.max(start, finish)]);
     }
   }} onPointerLeave={() => onHover(null)} onPointerUp={event => {
-    if (tool === 'move' && drag.current) moveLane(lane.offset + time(event) - drag.current.start);
+    if (tool === 'move' && drag.current) moveLane(lane.offset + (time(event) - drag.current.start));
     drag.current = null;
     handle.current = null;
   }} onDoubleClick={() => setSelection([lane.offset, lane.offset + laneDuration(lane)])} onContextMenu={event => {
@@ -249,8 +250,23 @@ function OverviewWave({ lane, start, end }: { lane: Lane; start: number; end: nu
   return <canvas aria-label="Overview waveform" ref={ref} />;
 }
 
+function parentDirectory(source: string) {
+  const file = source.replaceAll('\\', '/');
+  return file.slice(0, file.lastIndexOf('/') + 1);
+}
+
+function showEditor(dock: DockviewComponent) {
+  const lanes = dock.api.getPanel('lanes') ?? dock.addPanel({ id: 'lanes', component: 'lanes', title: 'Lanes', position: { direction: 'left' } });
+  const files = dock.api.getPanel('files') ?? dock.addPanel({ id: 'files', component: 'files', title: 'Files',
+    position: { referencePanel: 'lanes', direction: 'left' }, initialWidth: 220 });
+  files.api.setActive();
+  lanes.api.setActive();
+}
+
 export default function App() {
-  const [listenPath, setListenPath] = useState(() => new URLSearchParams(location.hash.slice(1)).get('listen'));
+  const [launch] = useState(() => new URLSearchParams(location.hash.slice(1)));
+  const launchFile = useRef(launch.get('file'));
+  const [listenPath, setListenPath] = useState(() => launch.get('listen'));
   const [listening, setListening] = useState(listenPath !== null);
   const host = useRef<HTMLDivElement>(null);
   const dockRef = useRef<DockviewComponent | null>(null);
@@ -448,9 +464,16 @@ export default function App() {
         : 'The input and output devices are different. Their clocks may drift during a long overdub.',
     });
   }, []);
-  const browse = useCallback(async (value: string) => { const result = await json<Directory>(`/fs/list?path=${encodeURIComponent(value)}`); setDirectory(result); setPath(result.path); }, []);
+  const latestBrowse = useRef(0);
+  const browse = useCallback(async (value: string) => {
+    const id = ++latestBrowse.current;
+    const result = await json<Directory>(`/fs/list?path=${encodeURIComponent(value)}`);
+    if (id !== latestBrowse.current) return;
+    setDirectory(result);
+    setPath(result.path);
+  }, []);
   useEffect(() => {
-    const launchId = new URLSearchParams(location.hash.slice(1)).get('open');
+    const launchId = launch.get('open');
     if (launchId === null) run(refresh());
     else {
       history.replaceState(history.state, '', location.pathname + location.search);
@@ -460,7 +483,9 @@ export default function App() {
         queueTensors('needs_interpretation' in result ? [result] : result.interpretations, false);
       }));
     }
-    run(browse('~')); run(json<Settings>('/settings').then(setSettings));
+    const file = launch.get('file');
+    run(browse(file ? parentDirectory(file) : launch.get('dir') ?? '~'));
+    run(json<Settings>('/settings').then(setSettings));
     run(audioDevices().then(result => {
       setDevices(result);
       const input = result.devices.find(device => device.id === result.default_input);
@@ -510,7 +535,7 @@ export default function App() {
       }
     };
     return () => { socket.onclose = null; socket.close(); };
-  }, [refresh, browse, queueTensors, acceptRecordState, refreshAnalyzers]);
+  }, [refresh, browse, queueTensors, acceptRecordState, refreshAnalyzers, launch]);
   useEffect(() => {
     const element = host.current; if (!element) return;
     const dock = new DockviewComponent(element, { theme: themeDark, createComponent: options => { const panel = document.createElement('div'); panel.style.height = '100%'; return { element: panel, init: () => { setTargets(old => ({ ...old, [options.name]: panel })); } }; } });
@@ -596,6 +621,22 @@ export default function App() {
   const end = Math.max(0.001, ...lanes.map(lane => lane.offset + laneDuration(lane)));
   const extent = end - start;
   const active = lanes.find(lane => lane.id === selected);
+  const activeSource = active?.source.replaceAll('\\', '/');
+  const folder = directory?.path.replaceAll('\\', '/').split('/').at(-1);
+  useLayoutEffect(() => {
+    if (!Object.hasOwn(targets, 'files')) return;
+    targets.files.querySelector('.file-list [aria-current=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [targets.files, directory, activeSource]);
+  useLayoutEffect(() => {
+    if (!launchFile.current || !dockRef.current || !plotHost.current) return;
+    const lane = lanes.filter(item => item.source === launchFile.current).at(-1);
+    if (!lane) return;
+    launchFile.current = null;
+    pendingSelectionLane.current = lane.id;
+    showEditor(dockRef.current);
+    const plotWidth = plotHost.current.querySelector('.overview')?.getBoundingClientRect().width;
+    setView(fit(lane.offset, lane.offset + laneDuration(lane), plotWidth || widthRef.current));
+  }, [lanes, targets.lanes]);
   const longest = audioLanes.reduce<Lane | undefined>((best, lane) => !best || lane.samples / lane.sr > best.samples / best.sr ? lane : best, undefined);
   const patch = (id: string, values: object) => run(request(`/lanes/${id}`, { ...body(values), method: 'PATCH' }));
   const remember = (file: string) => setRecent(old => {
@@ -612,7 +653,7 @@ export default function App() {
     playback.current?.stop();
     setPlaying(false);
     setMenu(null);
-    setListenPath(old => source ?? old ?? '');
+    setListenPath(old => source ?? old ?? (activeAudio?.listening_note !== undefined ? activeAudio.source : ''));
     setListening(true);
   }
   const open = async (file: string) => {
@@ -828,7 +869,7 @@ export default function App() {
     play: togglePlay, equalize: openEq, remove: () => edit(lane, 'delete'), gain: db => edit(lane, 'gain', { gain_db: db }),
     extract: () => edit(lane, 'spectral_extract'),
   });
-  const step = (direction: 'undo' | 'redo', lane = activeAudio ?? audioLanes.at(0)) => {
+  const step = (direction: 'undo' | 'redo', lane = active ?? lanes.at(0)) => {
     if (lane) perform(() => stepHistory(lane.id, direction));
   };
   const startSave = (lane: Lane, as = false) => {
@@ -1064,7 +1105,23 @@ export default function App() {
           mode: sourceView.mode, height: target.height, split: target.split });
       }
     }} />,
-    files: <div className="panel files-panel"><form onSubmit={event => { event.preventDefault(); run(browse(path)); }}><button type="button" title="Parent directory" onClick={() => run(browse(`${path}/..`))}>..</button><input aria-label="Directory" title={path} value={path} onChange={event => setPath(event.target.value)} /><button title="Browse">Go</button></form><div className="file-list">{directory?.entries.map(entry => <button key={entry.name} title={entry.name} onDoubleClick={() => { const target = `${directory.path}/${entry.name}`; run(entry.is_dir ? browse(target) : open(target)); }} onKeyDown={event => { if (event.key === 'Enter' || event.code === 'Space') { event.preventDefault(); event.stopPropagation(); const target = `${directory.path}/${entry.name}`; run(entry.is_dir ? browse(target) : open(target)); } }}>{entry.is_dir ? '▸ ' : '♪ '}{entry.name}</button>)}</div><h4>Recent</h4>{recent.map(item => <button className="file" key={item} title={item} onClick={() => run(open(item))}>{item}</button>)}</div>,
+    files: <div className="panel files-panel">
+      <form onSubmit={event => { event.preventDefault(); run(browse(path)); }}>
+        <button type="button" title="Parent directory" onClick={() => run(browse(`${path}/..`))}>..</button>
+        <input aria-label="Directory" title={path} value={path} onChange={event => setPath(event.target.value)} />
+        <button title="Browse">Go</button>
+      </form>
+      {folder && <div className="file-folder" title={directory?.path}><IconFolderOpen size={15}/><span>{folder}</span></div>}
+      <div className="file-list">{directory?.entries.map(entry => {
+        const target = `${directory.path}/${entry.name}`;
+        const visit = () => run(entry.is_dir ? browse(target) : open(target));
+        return <button key={entry.name} title={entry.name} aria-current={activeSource === target.replaceAll('\\', '/')}
+          onDoubleClick={visit} onKeyDown={event => {
+            if (event.key === 'Enter' || event.code === 'Space') { event.preventDefault(); event.stopPropagation(); visit(); }
+          }}>{entry.is_dir ? '▸ ' : '♪ '}{entry.name}</button>;
+      })}</div>
+      <h4>Recent</h4>{recent.map(item => <button className="file" key={item} title={item} onClick={() => run(open(item))}>{item}</button>)}
+    </div>,
     properties: <div className="panel">{active ? <><h3>{active.name}</h3>
       {active.stale && <p className="analyzer-stale">Stale</p>}
       {isSpectralLane(active) && <><p>Sample rate: {active.sr} Hz</p>
@@ -1176,7 +1233,9 @@ export default function App() {
             {audio.channels > 2 && <label>Channel <select aria-label="Channel" value={selectedChannel} onChange={event => setChannels(old => ({ ...old, [lane.id]: Number(event.target.value) }))}>{Array.from({ length: audio.channels }, (_, channel) => <option key={channel} value={channel}>{channel + 1}</option>)}</select></label>}
             <label>Gain <input aria-label="Gain" type="number" defaultValue={audio.gain_db} key={audio.gain_db} onBlur={event => patch(lane.id, { gain_db: Number(event.target.value) })} /></label>
           </>}
-          <label>Offset <input aria-label="Offset" type="number" defaultValue={lane.offset} key={lane.offset} onBlur={event => patch(lane.id, { offset: Number(event.target.value) })} /></label>
+          <label>Offset <input aria-label="Offset" type="number" step="any" defaultValue={lane.offset} key={lane.offset}
+            onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+            onBlur={event => patch(lane.id, { offset: Number(event.target.value) })} /></label>
           {overlays.length > 0 && <div className="overlay-chips" aria-label="Analyzer overlays">{overlays.map(overlay => {
             const visible = !hiddenOverlays.includes(overlay.id);
             return <button key={overlay.id} className={overlay.stale ? 'analyzer-stale' : undefined}
@@ -1302,14 +1361,19 @@ export default function App() {
       close={() => setListening(false)} busy={working || recording}
       edit={(spec, at, interval, repeat) => perform(async () => {
         const { lanes: imported } = await json<{ lanes: Lane[] }>('/listening/edit', body(spec));
-        const first = imported[0].id;
-        pendingSelectionLane.current = first;
-        setSelection(interval); setTimeGroup([first]); setTfSelection(null);
-        setPlayhead(at); setLoop(repeat); setTool('time');
-        setView(fit(0, Math.max(...imported.map(laneDuration)), widthRef.current));
-        dockRef.current?.api.getPanel('lanes')?.api.setActive();
+        const first = imported[0];
+        const span = limitSelection(interval, laneDuration(first));
+        pendingSelectionLane.current = first.id;
+        setSelection(span && [span[0] + first.offset, span[1] + first.offset]);
+        setTimeGroup([first.id]); setTfSelection(null);
+        setPlayhead(first.offset + Math.min(at, laneDuration(first)));
+        setLoop(repeat && (!interval || !!span)); setTool('time');
+        if (dockRef.current) showEditor(dockRef.current);
+        const plotWidth = plotHost.current?.querySelector('.overview')?.getBoundingClientRect().width;
+        setView(fit(Math.min(...imported.map(lane => lane.offset)),
+          Math.max(...imported.map(lane => lane.offset + laneDuration(lane))), plotWidth || widthRef.current));
         setListening(false);
-        await refresh();
+        await Promise.all([refresh(), browse(parentDirectory(first.source))]);
       })} />}
     <footer>{hover || `${active?.name ?? ''} ${playhead.toFixed(3)} s`}</footer></>;
 }

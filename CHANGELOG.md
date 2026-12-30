@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `./VSR.command "$path"` 或 `vsr "$path"` 可直接打开音频和目录。传入试听包、manifest.json 或含试听包的项目目录时自动进入试听。没有 comparison.toml 的旧包按清单中的条件名显示。
+- 试听页点「工作台」接续当前音频、目录、播放位置和循环选段。A/B 同时打开两条，正在听的条件排第一。重复进入保留编辑。
+- V 拖动和手填 Offset 后可用 Cmd/Ctrl+Z 撤销、Cmd/Ctrl+Shift+Z 重做。
+
 - macOS 双击 `Listen.command` 或在工作台点「试听」。粘贴含 `comparison.toml` 和 `manifest.json` 的包目录，也可以直接粘贴项目根目录浏览多个包。命令行可用 `./Listen.command "$project"` 或 `vsr listen "$pack"`。
 - 单击条件切换声音，拖动波形选段循环。开启 A/B 后按 A、B 键对比同一段，点「频谱」同步查看两个条件各自的左右声道。「编辑 A/B」把选段带到工作台，编辑结果另存。已有离线页可继续独立使用。准备新包见 [vsr-listening](skills/vsr-listening/SKILL.md)。
 

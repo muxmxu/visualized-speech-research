@@ -132,11 +132,14 @@ class EditGroup:
     snapshots: dict[str, tuple[torch.Tensor, int]]
     created: list[Lane]
     recordings: dict[str, RecordingMetadata] = field(default_factory=dict)
+    offsets: dict[str, float] = field(default_factory=dict)
 
     @property
     def nbytes(self) -> int:
-        return sum(data.nbytes for data, _ in self.snapshots.values()) + sum(
-            lane.data.nbytes for lane in self.created
+        return (
+            8 * len(self.offsets)
+            + sum(data.nbytes for data, _ in self.snapshots.values())
+            + sum(lane.data.nbytes for lane in self.created)
         )
 
 
@@ -171,6 +174,14 @@ class Session:
         lane.offset = offset
         for child in self.descendants(lane.id):
             child.offset += delta
+
+    def record_offset(self, lane: Lane, offset: float) -> None:
+        if offset == lane.offset:
+            return
+        self.undo_history.append(EditGroup({}, [], offsets={lane.id: lane.offset}))
+        self.redo_history.clear()
+        self.set_offset(lane, offset)
+        self._limit_history()
 
     def mark_derived_stale(self, lane_id: str) -> None:
         for child in self.descendants(lane_id):
@@ -268,6 +279,11 @@ class Session:
             return None
         group = source.pop()
         changed = []
+        for lane_id, offset in group.offsets.items():
+            lane = self.lane(lane_id)
+            group.offsets[lane_id] = lane.offset
+            self.set_offset(lane, offset)
+            changed.append(lane)
         for lane_id, (data, content_version) in group.snapshots.items():
             lane = self.lane(lane_id)
             group.snapshots[lane_id] = (lane.data, lane._content_version)
@@ -298,8 +314,9 @@ class Session:
             for group in history:
                 group.snapshots.pop(lane_id, None)
                 group.recordings.pop(lane_id, None)
+                group.offsets.pop(lane_id, None)
                 group.created[:] = [lane for lane in group.created if lane.id != lane_id]
-                if group.snapshots or group.created:
+                if group.snapshots or group.created or group.offsets:
                     retained.append(group)
             history.clear()
             history.extend(retained)

@@ -89,9 +89,13 @@ header input { padding:0 6px; color:var(--text); }
 .files-panel form button { padding:0 7px; }
 .files-panel form input { padding:0 5px; }
 .files-panel h4 { margin:18px 3px 6px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.08em; font-size:11px; }
-.file-list { margin-top:8px; }
+.file-folder { display:flex; align-items:center; gap:6px; margin:12px 5px 4px; font-weight:600; }
+.file-folder svg { flex:none; color:var(--text-dim); }
+.file-folder span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.file-list { margin-top:4px; }
 .file-list button, .file { height:27px; padding:0 6px; border-radius:3px; }
 .file-list button:hover, .file:hover { color:var(--text); background:var(--panel-2); }
+.file-list button[aria-current=true] { color:var(--accent); background:#4aa3ff21; box-shadow:inset 2px 0 var(--accent); }
 .lane-list { background-color:var(--bg); background-image:linear-gradient(90deg, transparent 99.8%, #343941 99.8%); background-size:120px 100%; }
 .lane-header { padding:5px 6px; gap:3px; background:var(--panel); }
 .lane.selected-view .lane-header { background:#242b32; }

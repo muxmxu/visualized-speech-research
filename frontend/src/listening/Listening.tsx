@@ -58,7 +58,10 @@ export function Listening({ initial, close, ...settings }: Settings & { initial:
       <div className="lr-brand"><IconHeadphones size={25}/> 对比试听 <span>VSR</span></div>
       <div className="lr-tools">
         <button onClick={() => setPick(!pick)} aria-expanded={pick}><IconFolderOpen size={17}/>试听包{choices && choices.length>1 && ' · '+choices.length}</button>
-        <button onClick={close}><IconArrowLeft size={16}/>工作台</button>
+        <button form="lr-workbench" type="submit" disabled={settings.busy}
+          onClick={event => { if (!event.currentTarget.form) close(); }}>
+          <IconArrowLeft size={16}/>工作台
+        </button>
       </div>
     </div></nav>
     <div className="lr-wrap">
@@ -66,7 +69,7 @@ export function Listening({ initial, close, ...settings }: Settings & { initial:
         <form onSubmit={e => {
           e.preventDefault(); setTarget(''); setRoot(path.trim()); setSearch(''); setPick(false);
         }}>
-          <input placeholder="粘贴试听包、comparison.toml 或项目目录的本地路径" aria-label="试听包路径" value={path} onChange={e=>setPath(e.target.value)}/>
+          <input placeholder="粘贴试听包、manifest.json、场景目录或 WAV 的路径" aria-label="试听包路径" value={path} onChange={e=>setPath(e.target.value)}/>
           <button className="lr-primary" disabled={!path.trim()}>打开</button>
         </form>
         {choices && choices.length > 1 && <>
@@ -77,8 +80,8 @@ export function Listening({ initial, close, ...settings }: Settings & { initial:
         </>}
       </div>}
       {!root && <div className="lr-empty"><IconWaveSine size={52}/><h1>打开一组试听音频</h1>
-        <p>选择包含 comparison.toml 和 manifest.json 的目录，或从工作台的 Files 双击 comparison.toml。</p></div>}
-      {root && (metadata?.data && current ? <Comparison key={source} choice={current} pack={metadata.data} {...settings} visible={settings.visible && !pick}/>
+        <p>选择含场景清单 manifest.json 的目录，或从工作台的 Files 双击 comparison.toml。</p></div>}
+      {root && (metadata?.data && current ? <Comparison key={root+source} choice={current} pack={metadata.data} {...settings} visible={settings.visible && !pick}/>
         : <Loading error={library?.error ?? metadata?.error} label="正在读取试听包"/>)}
     </div>
   </div>;
@@ -87,9 +90,9 @@ export function Listening({ initial, close, ...settings }: Settings & { initial:
 type Pick = { active:number; pair:Pair; dual:boolean; showSpectrum:boolean };
 function Comparison({ choice, pack, ...settings }: Settings & { choice:PackChoice; pack:Pack }) {
   const {config,scenes}=pack;
-  const [index,setIndex]=useState(0);
+  const [index,setIndex]=useState(choice.scene ?? 0);
   const [filter,setFilter]=useState('');
-  const [pick,setPick]=useState<Pick>({active:0,pair:[0,1],dual:false,showSpectrum:false});
+  const [pick,setPick]=useState<Pick>({active:choice.condition ?? 0,pair:[0,1],dual:false,showSpectrum:false});
   const [gain,setGain]=useState(1);
   const [muted,setMuted]=useState(false);
   const scene=scenes[index];
@@ -187,6 +190,12 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
   }
   function pause() {
     setPosition(now()); player.current?.stop(); setPlaying(false);
+  }
+  function openWorkbench() {
+    const indices=dual?[active,pair[0]===active?pair[1]:pair[0]]:[active];
+    const at=now();
+    pause();
+    edit({path,scene:index,indices},at,region,loop);
   }
   function toggle() { if (playing) pause(); else play(active); }
   function seek(at:number) {
@@ -297,14 +306,11 @@ function Audition({ pack, tracks, index, path, visible, pick, setPick, step, gai
         </div>;
       })}</div>
     </div>
-    <div className="lr-bottom">
+    <form id="lr-workbench" className="lr-bottom" onSubmit={event=>{ event.preventDefault(); openWorkbench(); }}>
       <span title={conditions[active].note}>当前 · {conditions[active].label}</span>
-      <button aria-expanded={help} onClick={()=>setHelp(!help)}>快捷键</button>
-      <button disabled={busy} onClick={()=>{
-        const indices=dual?[active,pair[0]===active?pair[1]:pair[0]]:[active];
-        const at=now(); pause(); edit({path,scene:index,indices},at,region,loop);
-      }}>{dual?'编辑 A/B':'编辑当前音频'} ↗</button>
-    </div>
+      <button type="button" aria-expanded={help} onClick={()=>setHelp(!help)}>快捷键</button>
+      <button type="submit" disabled={busy}>{dual?'编辑 A/B':'编辑当前音频'} ↗</button>
+    </form>
     {help && <p className="lr-hint">空格 播放或暂停 · 1–9 切换条件 · A / B 切换对比 · ↑ ↓ 切换场景 · ← → 跳转一秒 · 拖动选段循环 · Esc 清除 · M 静音 · L 循环</p>}
     {showSpectrum && <section className="lr-spectrum">
       <div className="lr-spec-tools">

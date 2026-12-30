@@ -17,7 +17,8 @@ from urllib.parse import quote
 import uvicorn
 
 from vsr.config import home, load_config
-from vsr.io.listening import listening_page
+from vsr.io.audio import AUDIO_EXTENSIONS
+from vsr.io.listening import listening_page, locate_scene, pack_roots
 from vsr.io.tensors import TENSOR_EXTENSIONS
 from vsr.server.app import OPEN_LAUNCH_HEADER, create_app
 
@@ -59,6 +60,23 @@ def open_browser(url: str, launch_id: str | None, page: Path | None = None) -> N
         webbrowser.open(f"{url}#open={launch_id}", new=2)
 
 
+def launch_target(paths: list[Path]) -> tuple[list[Path], str]:
+    """Only the new browser tab should change directory or enter listening mode."""
+    if len(paths) != 1:
+        return paths, ""
+    [source] = paths
+    encoded = quote(str(source), safe="")
+    if source.is_dir():
+        if pack_roots(source):
+            return [], "#listen=" + encoded
+        return (paths if locate_scene(source) else []), "#dir=" + encoded
+    if source.name in {"manifest.json", "comparison.toml"}:
+        return [], "#listen=" + encoded
+    if source.is_file() and source.suffix.lower() in AUDIO_EXTENSIONS:
+        return paths, "#file=" + encoded
+    return paths, ""
+
+
 def serve(
     host: str,
     port: int,
@@ -69,7 +87,7 @@ def serve(
     *,
     launch_id: str | None = None,
     page: Path | None = None,
-    listening: str | None = None,
+    fragment: str = "",
 ) -> None:
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -100,8 +118,7 @@ def serve(
     if host == "0.0.0.0":
         print("Warning: server is accessible on all interfaces", flush=True)
     url = f"http://127.0.0.1:{5173 if dev else actual_port}/?token={token}"
-    if listening is not None:
-        url += "#listen=" + quote(listening, safe="")
+    url += fragment
     try:
         app = create_app(token, device, paths, launch_id=launch_id)
         if dev or no_browser:
@@ -212,19 +229,24 @@ def main() -> None:
     config = load_config()
     if len(sys.argv) > 1 and sys.argv[1] == "serve":
         parser.add_argument("serve")
+        parser.add_argument(
+            "path", nargs="?", type=Path, help="Audio file, directory or listening pack"
+        )
         parser.add_argument("--host", default="127.0.0.1")
         parser.add_argument("--port", type=int, default=None)
         parser.add_argument("--no-browser", action="store_true")
         parser.add_argument("--dev", action="store_true")
         parser.add_argument("--device", default=None)
-        args = parser.parse_args()
+        args = parser.parse_intermixed_args()
+        paths, fragment = launch_target([args.path.expanduser().resolve()] if args.path else [])
         serve(
             args.host,
             args.port if args.port is not None else config["port"],
             args.no_browser,
             args.dev,
             args.device or config["compute_device"],
-            [],
+            [str(path) for path in paths],
+            fragment=fragment,
         )
         return
     if listen:
@@ -249,14 +271,14 @@ def main() -> None:
                 False,
                 config["compute_device"],
                 [],
-                listening=target,
+                fragment="#listen=" + quote(target, safe=""),
             )
         return
     parser.add_argument("--device", default=None)
     parser.add_argument(
         "paths",
         nargs="*",
-        help="Audio or tensor files, a listening scene directory, comparison.toml, "
+        help="Audio or tensor files, a folder, a listening pack, manifest.json, comparison.toml, "
         "or a generated index.html / compare.html to open the player and first scene together",
     )
     args = parser.parse_intermixed_args()
@@ -264,7 +286,9 @@ def main() -> None:
     paths = [Path(raw).expanduser().resolve() for raw in args.paths]
     page = listening_page(paths)
     if page is not None:
-        paths = [page.with_name("comparison.toml")]
+        paths, fragment = [page.with_name("comparison.toml")], ""
+    else:
+        paths, fragment = launch_target(paths)
     has_tensor = any(path.suffix.lower() in TENSOR_EXTENSIONS for path in paths)
     resolved = [str(path) for path in paths]
     runtime = running()
@@ -277,7 +301,9 @@ def main() -> None:
         elif paths:
             request(runtime, "open", {"paths": resolved})
         open_browser(
-            f"http://127.0.0.1:{runtime['port']}/?token={runtime['token']}", launch_id, page
+            f"http://127.0.0.1:{runtime['port']}/?token={runtime['token']}{fragment}",
+            launch_id,
+            page,
         )
     else:
         launch_id = secrets.token_urlsafe(32) if has_tensor else None
@@ -290,6 +316,7 @@ def main() -> None:
             resolved,
             launch_id=launch_id,
             page=page,
+            fragment=fragment,
         )
 
 
